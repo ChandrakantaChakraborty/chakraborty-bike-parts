@@ -1,0 +1,127 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
+import {
+  Receipt,
+  Boxes,
+  ClipboardCheck,
+  Wallet,
+  ShieldAlert,
+  Sparkles,
+  LogOut,
+  Type,
+} from 'lucide-react';
+
+export function AppShell({ title, children }) {
+  const { profile, isOwner, logout } = useAuth();
+  const { pathname } = useLocation();
+  const [largeFont, setLargeFont] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.style.fontSize = largeFont ? '19px' : '16px';
+    return () => {
+      document.documentElement.style.fontSize = '16px';
+    };
+  }, [largeFont]);
+
+  const roleText = String(profile?.role || '').toLowerCase();
+  const ownerAccess =
+    Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
+
+  const allNavItems = [
+    { to: '/pos', label: 'POS Bill', icon: Receipt, ownerOnly: false },
+    {
+      to: '/blind-audit',
+      label: 'Audit',
+      icon: ClipboardCheck,
+      ownerOnly: false,
+    },
+    { to: '/cash-closing', label: 'Cash', icon: Wallet, ownerOnly: false },
+    { to: '/inventory', label: 'Parts', icon: Boxes, ownerOnly: true },
+    { to: '/logs', label: 'Logs', icon: ShieldAlert, ownerOnly: true },
+    { to: '/ai', label: 'AI', icon: Sparkles, ownerOnly: true },
+  ];
+
+  const visibleNavItems = allNavItems.filter((item) =>
+    item.ownerOnly ? ownerAccess : true
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-4 py-3">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
+              চক্রবর্তী বাইক পার্টস
+            </p>
+            <div className="mt-0.5 flex items-center gap-2">
+              <h1 className="truncate text-base font-bold text-slate-900">
+                {title}
+              </h1>
+              <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                {ownerAccess ? 'Owner' : 'Staff'}
+              </span>
+            </div>
+            <p className="truncate text-xs text-slate-500">
+              {profile?.full_name || 'User'}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLargeFont((prev) => !prev)}
+              aria-pressed={largeFont}
+              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                largeFont
+                  ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Type className="h-3.5 w-3.5" />
+              <span>Large Font</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 transition hover:bg-rose-100"
+              title="Logout"
+              aria-label="Logout"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-2xl px-3 pt-3 pb-20">{children}</main>
+
+      <nav className="fixed right-0 bottom-0 left-0 z-20 border-t border-slate-200 bg-white">
+        <div
+          className="mx-auto grid max-w-2xl"
+          style={{
+            gridTemplateColumns: `repeat(${visibleNavItems.length}, minmax(0, 1fr))`,
+          }}
+        >
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.to;
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`flex flex-col items-center justify-center py-2 text-xs font-semibold ${
+                  active ? 'bg-blue-50 text-blue-700' : 'text-slate-600'
+                }`}
+              >
+                <Icon className="mb-0.5 h-5 w-5" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

@@ -1,0 +1,38 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased selection:bg-blue-600 selection:text-white;
+    touch-action: manipulation;
+  }
+}
+
+/* Father's High-Contrast, Large-Font Mode */
+.simple-mode {
+  font-size: 19px;
+  line-height: 1.55;
+  @apply bg-white text-black;
+}
+
+.simple-mode .simple-card {
+  @apply bg-white border-2 border-black shadow-none;
+}
+
+.simple-mode button,
+.simple-mode a,
+.simple-mode input,
+.simple-mode select {
+  min-height: 52px;
+  font-weight: 700;
+}
+
+.simple-mode .simple-btn-primary {
+  @apply bg-black text-white border-2 border-black hover:bg-slate-900;
+}
+
+.simple-mode .simple-badge {
+  @apply bg-yellow-300 text-black border-2 border-black font-extrabold;
+}

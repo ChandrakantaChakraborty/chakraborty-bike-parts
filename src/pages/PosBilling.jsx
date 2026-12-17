@@ -1,0 +1,607 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { supabase } from '../config/supabase';
+import { Html5Qrcode } from 'html5-qrcode';
+import {
+  Camera,
+  CheckCircle2,
+  Minus,
+  Plus,
+  Receipt,
+  Search,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { logActivity } from '../services/auditService';
+
+export default function PosBilling() {
+  const [parts, setParts] = useState([]);
+  const [loadingParts, setLoadingParts] = useState(true);
+  const [search, setSearch] = useState('');
+  const [customerType, setCustomerType] = useState('retail');
+  const [customerName, setCustomerName] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [paidInput, setPaidInput] = useState('');
+  const [cart, setCart] = useState([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const [scanning, setScanning] = useState(false);
+  const scannerRef = useRef(null);
+  const scannerContainerId = 'pos-qr-scanner';
+
+  const loadParts = async () => {
+    setLoadingParts(true);
+    setError('');
+    const { data, error: fetchError } = await supabase
+      .from('parts')
+      .select('*')
+      .order('part_name', { ascending: true });
+
+    if (fetchError) {
+      setError(fetchError.message || 'Parts লোড করা যায়নি');
+    } else {
+      setParts(data || []);
+    }
+    setLoadingParts(false);
+  };
+
+  useEffect(() => {
+    loadParts();
+    return () => {
+      stopScanner();
+    };
+  }, []);
+
+  const getUnitPrice = (part, type = customerType) => {
+    if (type === 'mechanic') {
+      const mech = Number(part.mechanic_rate);
+      if (mech > 0) return mech;
+    }
+    return Number(part.retail_mrp || 0);
+  };
+
+  useEffect(() => {
+    setCart((prev) =>
+      prev.map((item) => {
+        const unitPrice = getUnitPrice(item.part, customerType);
+        return {
+          ...item,
+          unitPrice,
+          lineTotal: unitPrice * item.qty,
+        };
+      })
+    );
+  }, [customerType]);
+
+  const stopScanner = async () => {
+    try {
+      if (scannerRef.current) {
+        if (scannerRef.current.isScanning) {
+          await scannerRef.current.stop();
+        }
+        await scannerRef.current.clear();
+        scannerRef.current = null;
+      }
+    } catch {
+      // ক্লিনআপ এরর উপেক্ষা করা হলো
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const addToCart = (part) => {
+    setError('');
+    setMessage('');
+    const partLabel = part.part_name || 'Part';
+    const available = Number(part.current_stock || 0);
+    if (available <= 0) {
+      setError(`"${partLabel}"-এর স্টক নেই (0)।`);
+      return;
+    }
+
+    const unitPrice = getUnitPrice(part, customerType);
+
+    setCart((prev) => {
+      const idx = prev.findIndex((x) => x.part.id === part.id);
+      if (idx > -1) {
+        const currentQty = prev[idx].qty;
+        if (currentQty + 1 > available) {
+          setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} পিস আছে।`);
+          return prev;
+        }
+        const nextQty = currentQty + 1;
+        const updated = [...prev];
+        updated[idx] = {
+          ...updated[idx],
+          qty: nextQty,
+          unitPrice,
+          lineTotal: unitPrice * nextQty,
+        };
+        return updated;
+      }
+
+      return [
+        ...prev,
+        {
+          part,
+          qty: 1,
+          unitPrice,
+          lineTotal: unitPrice,
+        },
+      ];
+    });
+  };
+
+  const startScanner = async () => {
+    setError('');
+    setScanning(true);
+
+    setTimeout(async () => {
+      try {
+        const html5QrCode = new Html5Qrcode(scannerContainerId);
+        scannerRef.current = html5QrCode;
+        await html5QrCode.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 240, height: 140 } },
+          (decodedText) => {
+            const code = (decodedText || '').trim().toLowerCase();
+            if (code) {
+              const matched = parts.find(
+                (p) =>
+                  (p.barcode || '').toLowerCase() === code ||
+                  (p.part_number || '').toLowerCase() === code
+              );
+              if (matched) {
+                addToCart(matched);
+                setMessage(
+                  `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
+                    matched.part_number || matched.barcode || ''
+                  })`
+                );
+              } else {
+                setSearch(decodedText.trim());
+                setMessage(`স্ক্যান হয়েছে: ${decodedText.trim()}`);
+              }
+              stopScanner();
+            }
+          },
+          () => {}
+        );
+      } catch (err) {
+        setError(err?.message || 'ক্যামেরা চালু করা যায়নি।');
+        setScanning(false);
+      }
+    }, 150);
+  };
+
+  const updateCartQty = (partId, delta) => {
+    setError('');
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.part.id !== partId) return item;
+          const nextQty = item.qty + delta;
+          if (nextQty <= 0) return null;
+          const maxStock = Number(item.part.current_stock || 0);
+          if (nextQty > maxStock) {
+            setError(
+              `"${
+                item.part.part_name || 'Part'
+              }"-এর স্টক ${maxStock} পিসের বেশি নয়।`
+            );
+            return item;
+          }
+          return {
+            ...item,
+            qty: nextQty,
+            lineTotal: item.unitPrice * nextQty,
+          };
+        })
+        .filter(Boolean)
+    );
+  };
+
+  const removeFromCart = (partId) => {
+    setCart((prev) => prev.filter((item) => item.part.id !== partId));
+  };
+
+  const totalAmount = cart.reduce(
+    (sum, item) => sum + Number(item.lineTotal || 0),
+    0
+  );
+
+  const effectivePaid = (() => {
+    if (paymentMethod === 'due') {
+      const val = Number(paidInput);
+      return Number.isFinite(val) && val >= 0 ? Math.min(val, totalAmount) : 0;
+    }
+    if (paidInput !== '') {
+      const val = Number(paidInput);
+      if (Number.isFinite(val) && val >= 0) return val;
+    }
+    return totalAmount;
+  })();
+
+  const dueAmount = Math.max(
+    0,
+    Number((totalAmount - effectivePaid).toFixed(2))
+  );
+
+  const handleCheckout = async (e) => {
+    e.preventDefault();
+    setError('');
+    setMessage('');
+
+    if (cart.length === 0) {
+      setError('বিল তৈরি করার আগে কার্টে অন্তত ১টি পার্টস যোগ করুন।');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const userId = userData?.user?.id || null;
+      const billNumber = `INV-${Date.now().toString().slice(-8)}`;
+
+      const { data: billRow, error: billError } = await supabase
+        .from('bills')
+        .insert([
+          {
+            bill_number: billNumber,
+            customer_type: customerType,
+            customer_name: customerName.trim(),
+            payment_method: paymentMethod,
+            total_amount: totalAmount,
+            paid_amount: effectivePaid,
+            due_amount: dueAmount,
+            created_by: userId,
+          },
+        ])
+        .select()
+        .single();
+
+      if (billError) throw billError;
+
+      const itemsPayload = cart.map((item) => ({
+        bill_id: billRow.id,
+        part_id: item.part.id,
+        part_name: item.part.part_name,
+        part_number: item.part.part_number,
+        qty: item.qty,
+        unit_price: item.unitPrice,
+        line_total: item.lineTotal,
+      }));
+
+      const { error: itemsError } = await supabase
+        .from('bill_items')
+        .insert(itemsPayload);
+
+      if (itemsError) throw itemsError;
+
+      for (const item of cart) {
+        const nextStock = Math.max(
+          0,
+          Number(item.part.current_stock || 0) - item.qty
+        );
+        const { error: stockErr } = await supabase
+          .from('parts')
+          .update({ current_stock: nextStock })
+          .eq('id', item.part.id);
+
+        if (stockErr) throw stockErr;
+      }
+
+      await logActivity(
+        'CREATE_BILL',
+        `Bill ${billNumber} (${customerType.toUpperCase()}, ${paymentMethod.toUpperCase()}) Total: ₹${totalAmount}, Due: ₹${dueAmount}`
+      );
+
+      setCart([]);
+      setCustomerName('');
+      setPaidInput('');
+      setMessage(
+        `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${totalAmount}, বাকি: ₹${dueAmount}) এবং স্টক আপডেট হয়েছে।`
+      );
+      await loadParts();
+    } catch (err) {
+      setError(err?.message || 'বিল সেভ করতে সমস্যা হয়েছে।');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const filteredParts = parts.filter((item) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (item.part_name || '').toLowerCase().includes(q) ||
+      (item.part_number || '').toLowerCase().includes(q) ||
+      (item.barcode || '').toLowerCase().includes(q) ||
+      (item.bike_model || '').toLowerCase().includes(q) ||
+      (item.brand || '').toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-4 pb-6">
+      {message && (
+        <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{message}</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+          {error}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Search className="h-5 w-5 text-blue-600" />
+            <h2 className="text-base font-bold text-slate-900">
+              পার্টস নির্বাচন (
+              {customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})
+            </h2>
+          </div>
+
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setCustomerType('retail')}
+              className={`rounded-md px-3 py-1.5 ${
+                customerType === 'retail'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              Retail
+            </button>
+            <button
+              type="button"
+              onClick={() => setCustomerType('mechanic')}
+              className={`rounded-md px-3 py-1.5 ${
+                customerType === 'mechanic'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              Mechanic
+            </button>
+          </div>
+        </div>
+
+        <div className="mb-3 flex gap-2">
+          <input
+            type="text"
+            placeholder="পার্টসের নাম, নম্বর বা বারকোড খুঁজুন..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+          />
+
+          {!scanning ? (
+            <button
+              type="button"
+              onClick={startScanner}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
+            >
+              <Camera className="h-4 w-4 text-blue-600" />
+              স্ক্যান
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={stopScanner}
+              className="flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700"
+            >
+              <X className="h-4 w-4" />
+              বন্ধ
+            </button>
+          )}
+        </div>
+
+        {scanning && (
+          <div className="mb-3 overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
+            <div id={scannerContainerId} className="w-full" />
+          </div>
+        )}
+
+        {loadingParts ? (
+          <p className="py-4 text-center text-sm text-slate-500">
+            পার্টস লোড হচ্ছে...
+          </p>
+        ) : filteredParts.length === 0 ? (
+          <p className="py-4 text-center text-sm text-slate-500">
+            কোনো পার্টস পাওয়া যায়নি।
+          </p>
+        ) : (
+          <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+            {filteredParts.map((part) => {
+              const rate = getUnitPrice(part, customerType);
+              const outOfStock = Number(part.current_stock || 0) <= 0;
+              return (
+                <div
+                  key={part.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {part.part_name}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Part No:{' '}
+                      <span className="font-mono">
+                        {part.part_number || part.barcode || '-'}
+                      </span>{' '}
+                      • Stock: {part.current_stock}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-bold text-slate-900">
+                      ₹{rate}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={outOfStock}
+                      onClick={() => addToCart(part)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:bg-slate-300"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      যোগ
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <form
+        onSubmit={handleCheckout}
+        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card"
+      >
+        <div className="mb-3 flex items-center gap-2">
+          <ShoppingCart className="h-5 w-5 text-blue-600" />
+          <h2 className="text-base font-bold text-slate-900">
+            কার্ট ও বিলিং ({cart.length})
+          </h2>
+        </div>
+
+        {cart.length === 0 ? (
+          <p className="rounded-lg bg-slate-50 py-4 text-center text-sm text-slate-500">
+            কার্ট খালি। ওপরে পার্টস থেকে **যোগ** চাপুন।
+          </p>
+        ) : (
+          <div className="mb-4 space-y-2">
+            {cart.map((item) => (
+              <div
+                key={item.part.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5 text-sm"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold text-slate-900">
+                    {item.part.part_name}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    ₹{item.unitPrice} × {item.qty} ={' '}
+                    <strong className="text-slate-800">
+                      ₹{item.lineTotal}
+                    </strong>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => updateCartQty(item.part.id, -1)}
+                    className="rounded border border-slate-300 p-1 text-slate-700 hover:bg-slate-100"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-6 text-center text-xs font-bold">
+                    {item.qty}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateCartQty(item.part.id, 1)}
+                    className="rounded border border-slate-300 p-1 text-slate-700 hover:bg-slate-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeFromCart(item.part.id)}
+                    className="ml-1 rounded p-1 text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              ক্রেতা বা মিস্ত্রির নাম (ঐচ্ছিক)
+            </label>
+            <input
+              type="text"
+              placeholder="যেমন: Raju Garage"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              পেমেন্ট মাধ্যম
+            </label>
+            <select
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+            >
+              <option value="cash">Cash</option>
+              <option value="upi">UPI</option>
+              <option value="due">Due (বাকি)</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              জমা দেওয়া টাকা (₹) — খালি রাখলে পুরো বিল (₹{totalAmount}) জমা ধরা
+              হবে
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder={`${totalAmount}`}
+              value={paidInput}
+              onChange={(e) => setPaidInput(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
+          <div className="flex justify-between text-slate-700">
+            <span>মোট বিল:</span>
+            <span className="font-bold text-slate-900">₹{totalAmount}</span>
+          </div>
+          <div className="mt-1 flex justify-between text-slate-700">
+            <span>জমা:</span>
+            <span className="font-semibold text-emerald-700">
+              ₹{effectivePaid}
+            </span>
+          </div>
+          <div className="mt-1 flex justify-between border-t border-slate-200 pt-1.5 text-slate-800">
+            <span>বাকি (Due):</span>
+            <span className="font-bold text-rose-700">₹{dueAmount}</span>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={submitting || cart.length === 0}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50 simple-btn-primary"
+        >
+          <Receipt className="h-4 w-4" />
+          {submitting
+            ? 'বিল সেভ হচ্ছে...'
+            : `বিল সম্পন্ন করুন (₹${totalAmount})`}
+        </button>
+      </form>
+    </div>
+  );
+}
