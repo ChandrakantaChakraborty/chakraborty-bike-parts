@@ -51,4 +51,3 @@ jobs:
         with:
           name: chakraborty-bike-parts-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-
