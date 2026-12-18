@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
-import { Html5Qrcode } from 'html5-qrcode';
+import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
   Camera,
   CheckCircle2,
@@ -29,6 +29,7 @@ export default function PosBilling() {
 
   const [scanning, setScanning] = useState(false);
   const scannerRef = useRef(null);
+  const isMountedRef = useRef(true);
   const scannerContainerId = 'pos-qr-scanner';
 
   const loadParts = async () => {
@@ -47,10 +48,22 @@ export default function PosBilling() {
     setLoadingParts(false);
   };
 
+  const stopScanner = async () => {
+    const activeScanner = scannerRef.current;
+    scannerRef.current = null;
+    await stopSafeScanner(activeScanner);
+    if (isMountedRef.current) {
+      setScanning(false);
+    }
+  };
+
   useEffect(() => {
+    isMountedRef.current = true;
     loadParts();
     return () => {
-      stopScanner();
+      isMountedRef.current = false;
+      stopSafeScanner(scannerRef.current);
+      scannerRef.current = null;
     };
   }, []);
 
@@ -74,22 +87,6 @@ export default function PosBilling() {
       })
     );
   }, [customerType]);
-
-  const stopScanner = async () => {
-    try {
-      if (scannerRef.current) {
-        if (scannerRef.current.isScanning) {
-          await scannerRef.current.stop();
-        }
-        await scannerRef.current.clear();
-        scannerRef.current = null;
-      }
-    } catch {
-      // ক্লিনআপ এরর উপেক্ষা করা হলো
-    } finally {
-      setScanning(false);
-    }
-  };
 
   const addToCart = (part) => {
     setError('');
@@ -138,42 +135,53 @@ export default function PosBilling() {
     setError('');
     setScanning(true);
 
-    setTimeout(async () => {
-      try {
-        const html5QrCode = new Html5Qrcode(scannerContainerId);
-        scannerRef.current = html5QrCode;
-        await html5QrCode.start(
-          { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 240, height: 140 } },
-          (decodedText) => {
-            const code = (decodedText || '').trim().toLowerCase();
-            if (code) {
-              const matched = parts.find(
-                (p) =>
-                  (p.barcode || '').toLowerCase() === code ||
-                  (p.part_number || '').toLowerCase() === code
-              );
-              if (matched) {
-                addToCart(matched);
-                setMessage(
-                  `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
-                    matched.part_number || matched.barcode || ''
-                  })`
-                );
-              } else {
-                setSearch(decodedText.trim());
-                setMessage(`স্ক্যান হয়েছে: ${decodedText.trim()}`);
-              }
-              stopScanner();
-            }
-          },
-          () => {}
+    await stopSafeScanner(scannerRef.current);
+    scannerRef.current = null;
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    if (!isMountedRef.current) return;
+
+    const instance = await startSafeScanner(
+      scannerContainerId,
+      (decodedText) => {
+        const rawCode = (decodedText || '').trim();
+        const code = rawCode.toLowerCase();
+        if (!code) return;
+
+        const matched = parts.find(
+          (p) =>
+            (p.barcode || '').toLowerCase() === code ||
+            (p.part_number || '').toLowerCase() === code
         );
-      } catch (err) {
-        setError(err?.message || 'ক্যামেরা চালু করা যায়নি।');
+        if (matched) {
+          addToCart(matched);
+          setMessage(
+            `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
+              matched.part_number || matched.barcode || ''
+            })`
+          );
+        } else {
+          setSearch(rawCode);
+          setMessage(`স্ক্যান হয়েছে: ${rawCode}`);
+        }
+        stopScanner();
+      },
+      (friendlyError) => {
+        if (!isMountedRef.current) return;
+        setError(friendlyError || 'ক্যামেরা চালু করা যায়নি।');
         setScanning(false);
       }
-    }, 150);
+    );
+
+    if (!isMountedRef.current) {
+      await stopSafeScanner(instance);
+      return;
+    }
+
+    scannerRef.current = instance;
+    if (!instance) {
+      setScanning(false);
+    }
   };
 
   const updateCartQty = (partId, delta) => {
