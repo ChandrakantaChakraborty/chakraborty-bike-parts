@@ -9,11 +9,13 @@ import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
   Camera,
   CheckCircle2,
+  Edit3,
   FileDown,
   Minus,
   PackageCheck,
   PackagePlus,
   Plus,
+  Save,
   Search,
   ShoppingBag,
   Trash2,
@@ -23,18 +25,90 @@ import { logActivity } from '../services/auditService';
 
 const EMPTY_FORM = {
   sku: '',
+  part_number: '',
   barcode: '',
   name: '',
   bike_model: 'Universal',
   brand: 'Generic',
   rack_location: 'Main Rack',
   category: 'Engine & Clutch',
+  restock_status: 'in_stock',
   cost_price: '',
   retail_price: '',
   mechanic_price: '',
   stock_qty: '',
   min_stock: '2',
 };
+
+function buildPartsPayload(raw, existingPart = null) {
+  const partName = String(raw.name || raw.part_name || '').trim();
+  const fallbackCode = `SKU-${Date.now().toString().slice(-6)}`;
+  const cleanPartNumber =
+    String(raw.part_number || raw.sku || raw.barcode || '').trim() ||
+    existingPart?.part_number ||
+    fallbackCode;
+  const cleanSku =
+    String(raw.sku || raw.part_number || raw.barcode || '').trim() ||
+    existingPart?.sku ||
+    cleanPartNumber;
+  const cleanBarcode =
+    String(raw.barcode || cleanSku || cleanPartNumber).trim() ||
+    existingPart?.barcode ||
+    fallbackCode;
+
+  const costVal = Math.max(
+    0,
+    Number(raw.cost_price ?? raw.purchase_price ?? 0)
+  );
+  const retailVal = Math.max(
+    0,
+    Number(raw.retail_price ?? raw.retail_mrp ?? 0)
+  );
+  const mechanicRaw = raw.mechanic_price ?? raw.mechanic_rate;
+  const mechanicVal =
+    mechanicRaw === '' || mechanicRaw === undefined || mechanicRaw === null
+      ? retailVal
+      : Math.max(0, Number(mechanicRaw));
+  const stockVal = Math.max(
+    0,
+    Number(raw.stock_qty ?? raw.current_stock ?? 0)
+  );
+  const minVal = Math.max(
+    0,
+    Number(raw.min_stock ?? raw.min_stock_alert ?? 2)
+  );
+
+  const statusVal =
+    raw.restock_status ||
+    (stockVal <= 0
+      ? 'out_of_stock'
+      : stockVal <= minVal
+      ? 'low_stock'
+      : 'in_stock');
+
+  return {
+    name: partName,
+    part_name: partName,
+    sku: cleanSku,
+    part_number: cleanPartNumber,
+    barcode: cleanBarcode,
+    bike_model: String(raw.bike_model || '').trim() || 'Universal',
+    brand: String(raw.brand || '').trim() || 'Generic',
+    rack_location: String(raw.rack_location || '').trim() || 'Main Rack',
+    category: String(raw.category || '').trim() || 'Engine & Clutch',
+    restock_status: statusVal,
+    cost_price: costVal,
+    purchase_price: costVal,
+    retail_price: retailVal,
+    retail_mrp: retailVal,
+    mechanic_price: mechanicVal,
+    mechanic_rate: mechanicVal,
+    stock_qty: stockVal,
+    current_stock: stockVal,
+    min_stock: minVal,
+    min_stock_alert: minVal,
+  };
+}
 
 export default function Parts() {
   const { profile } = useAuth();
@@ -45,6 +119,10 @@ export default function Parts() {
   const [orderQtyMap, setOrderQtyMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
   const [onlyLowStock, setOnlyLowStock] = useState(false);
+
+  const [editingId, setEditingId] = useState(null);
+  const [editForm, setEditForm] = useState(EMPTY_FORM);
+  const [updatingId, setUpdatingId] = useState(null);
 
   const [partToDelete, setPartToDelete] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -139,6 +217,7 @@ export default function Parts() {
           ...prev,
           barcode: cleaned,
           sku: prev.sku || cleaned,
+          part_number: prev.part_number || cleaned,
         }));
         stopScanner();
       },
@@ -175,37 +254,7 @@ export default function Parts() {
     }
 
     setSaving(true);
-    const autoCode = `SKU-${Date.now().toString().slice(-6)}`;
-    const cleanSku = form.sku.trim() || form.barcode.trim() || autoCode;
-    const cleanBarcode = form.barcode.trim() || cleanSku;
-    const costVal = Number(form.cost_price || 0);
-    const retailVal = Number(form.retail_price || 0);
-    const mechanicVal =
-      form.mechanic_price !== '' ? Number(form.mechanic_price) : retailVal;
-    const stockVal = Math.max(0, Number(form.stock_qty || 0));
-    const minVal = Math.max(0, Number(form.min_stock || 2));
-
-    const payload = {
-      name: partName,
-      part_name: partName,
-      sku: cleanSku,
-      part_number: cleanSku,
-      barcode: cleanBarcode,
-      bike_model: form.bike_model.trim() || 'Universal',
-      brand: form.brand.trim() || 'Generic',
-      rack_location: form.rack_location.trim() || 'Main Rack',
-      category: form.category || 'Engine & Clutch',
-      cost_price: costVal,
-      purchase_price: costVal,
-      retail_price: retailVal,
-      retail_mrp: retailVal,
-      mechanic_price: mechanicVal,
-      mechanic_rate: mechanicVal,
-      stock_qty: stockVal,
-      current_stock: stockVal,
-      min_stock: minVal,
-      min_stock_alert: minVal,
-    };
+    const payload = buildPartsPayload(form);
 
     const { data, error: insertError } = await supabase
       .from('parts')
@@ -218,21 +267,88 @@ export default function Parts() {
     } else {
       setParts((prev) => [data, ...prev]);
       setForm(EMPTY_FORM);
-      setMessage('নতুন পার্টস ক্লাউডে সেভ হয়েছে।');
+      setMessage('নতুন পার্টস ও সব তথ্য ক্লাউডে সেভ হয়েছে।');
       await logActivity('ADD_PART', `Added part ${partName}`);
     }
     setSaving(false);
   }
 
+  function startEditingPart(part) {
+    setError('');
+    setMessage('');
+    setEditingId(part.id);
+    setEditForm({
+      sku: part.sku || part.part_number || '',
+      part_number: part.part_number || part.sku || '',
+      barcode: part.barcode || '',
+      name: part.name || part.part_name || '',
+      bike_model: part.bike_model || 'Universal',
+      brand: part.brand || 'Generic',
+      rack_location: part.rack_location || 'Main Rack',
+      category: part.category || 'Engine & Clutch',
+      restock_status: part.restock_status || 'in_stock',
+      cost_price: String(part.cost_price ?? part.purchase_price ?? 0),
+      retail_price: String(part.retail_price ?? part.retail_mrp ?? 0),
+      mechanic_price: String(
+        part.mechanic_price ??
+          part.mechanic_rate ??
+          part.retail_price ??
+          part.retail_mrp ??
+          0
+      ),
+      stock_qty: String(part.stock_qty ?? part.current_stock ?? 0),
+      min_stock: String(part.min_stock ?? part.min_stock_alert ?? 2),
+    });
+  }
+
+  async function handleSaveEditPart(part) {
+    const partName = editForm.name.trim();
+    if (!partName) {
+      setError('পার্টসের নাম ফাঁকা রাখা যাবে না।');
+      return;
+    }
+
+    setUpdatingId(part.id);
+    setError('');
+    setMessage('');
+
+    const payload = buildPartsPayload(editForm, part);
+
+    const { data, error: updateErr } = await supabase
+      .from('parts')
+      .update(payload)
+      .eq('id', part.id)
+      .select()
+      .single();
+
+    if (updateErr) {
+      setError(updateErr.message);
+      setUpdatingId(null);
+      return;
+    }
+
+    setParts((prev) =>
+      prev.map((p) => (p.id === part.id ? data || { ...p, ...payload } : p))
+    );
+    setEditingId(null);
+    setUpdatingId(null);
+    setMessage(`${partName}-এর সব তথ্য আপডেট হয়েছে।`);
+    await logActivity('UPDATE_PART', `Updated part details for ${partName}`);
+  }
+
   async function handleAdjustStock(part, delta) {
     const currentQty = Number(part.stock_qty ?? part.current_stock ?? 0);
     const nextQty = Math.max(0, currentQty + delta);
+    const minVal = Number(part.min_stock ?? part.min_stock_alert ?? 2);
+    const nextStatus =
+      nextQty <= 0 ? 'out_of_stock' : nextQty <= minVal ? 'low_stock' : 'in_stock';
 
     const { error: updateError } = await supabase
       .from('parts')
       .update({
         stock_qty: nextQty,
         current_stock: nextQty,
+        restock_status: nextStatus,
       })
       .eq('id', part.id);
 
@@ -244,7 +360,12 @@ export default function Parts() {
     setParts((prev) =>
       prev.map((p) =>
         p.id === part.id
-          ? { ...p, stock_qty: nextQty, current_stock: nextQty }
+          ? {
+              ...p,
+              stock_qty: nextQty,
+              current_stock: nextQty,
+              restock_status: nextStatus,
+            }
           : p
       )
     );
@@ -316,12 +437,22 @@ export default function Parts() {
       currentPart.stock_qty ?? currentPart.current_stock ?? 0
     );
     const nextStock = currentQty + receivedQty;
+    const minVal = Number(
+      currentPart.min_stock ?? currentPart.min_stock_alert ?? 2
+    );
+    const nextStatus =
+      nextStock <= 0
+        ? 'out_of_stock'
+        : nextStock <= minVal
+        ? 'low_stock'
+        : 'in_stock';
 
     const { error: stockErr } = await supabase
       .from('parts')
       .update({
         stock_qty: nextStock,
         current_stock: nextStock,
+        restock_status: nextStatus,
       })
       .eq('id', currentPart.id);
 
@@ -348,7 +479,12 @@ export default function Parts() {
     setParts((prev) =>
       prev.map((p) =>
         p.id === currentPart.id
-          ? { ...p, stock_qty: nextStock, current_stock: nextStock }
+          ? {
+              ...p,
+              stock_qty: nextStock,
+              current_stock: nextStock,
+              restock_status: nextStatus,
+            }
           : p
       )
     );
@@ -388,6 +524,7 @@ export default function Parts() {
     const partLabel = target.name || target.part_name || 'Part';
     setParts((prev) => prev.filter((p) => p.id !== target.id));
     setPendingOrders((prev) => prev.filter((o) => o.partId !== target.id));
+    if (editingId === target.id) setEditingId(null);
     setPartToDelete(null);
     setMessage(`${partLabel} ডিলিট করা হয়েছে।`);
     await logActivity(
@@ -400,6 +537,11 @@ export default function Parts() {
     ...p,
     displayName: p.name || p.part_name || 'Unnamed Part',
     displayCode: p.barcode || p.sku || p.part_number || '',
+    displayPartNumber: p.part_number || p.sku || '',
+    displayModel: p.bike_model || 'Universal',
+    displayBrand: p.brand || 'Generic',
+    displayRack: p.rack_location || 'Main Rack',
+    displayStatus: p.restock_status || 'in_stock',
     displayCost: Number(p.cost_price ?? p.purchase_price ?? 0),
     displayRetail: Number(p.retail_price ?? p.retail_mrp ?? 0),
     displayMechanic: Number(
@@ -422,7 +564,10 @@ export default function Parts() {
     return (
       String(p.displayName).toLowerCase().includes(q) ||
       String(p.displayCode).toLowerCase().includes(q) ||
-      String(p.sku || p.part_number || '').toLowerCase().includes(q)
+      String(p.displayPartNumber).toLowerCase().includes(q) ||
+      String(p.displayBrand).toLowerCase().includes(q) ||
+      String(p.displayModel).toLowerCase().includes(q) ||
+      String(p.displayRack).toLowerCase().includes(q)
     );
   });
 
@@ -562,7 +707,58 @@ export default function Parts() {
             />
           )}
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <input
+              type="text"
+              placeholder="পার্ট নম্বর / SKU"
+              value={form.part_number}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  part_number: e.target.value,
+                  sku: e.target.value,
+                })
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+            <input
+              type="text"
+              placeholder="বাইক মডেল"
+              value={form.bike_model}
+              onChange={(e) => setForm({ ...form, bike_model: e.target.value })}
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+            <input
+              type="text"
+              placeholder="ব্র্যান্ড"
+              value={form.brand}
+              onChange={(e) => setForm({ ...form, brand: e.target.value })}
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+            <input
+              type="text"
+              placeholder="র‍্যাক লোকেশন"
+              value={form.rack_location}
+              onChange={(e) =>
+                setForm({ ...form, rack_location: e.target.value })
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+            <select
+              value={form.restock_status}
+              onChange={(e) =>
+                setForm({ ...form, restock_status: e.target.value })
+              }
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+            >
+              <option value="in_stock">In Stock</option>
+              <option value="low_stock">Low Stock</option>
+              <option value="out_of_stock">Out of Stock</option>
+              <option value="ordered">Ordered</option>
+            </select>
             <input
               type="number"
               step="0.01"
@@ -621,7 +817,7 @@ export default function Parts() {
             <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
             <input
               type="text"
-              placeholder="নাম, বারকোড বা SKU দিয়ে খুঁজুন..."
+              placeholder="নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক দিয়ে খুঁজুন..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm"
@@ -653,14 +849,16 @@ export default function Parts() {
           <div className="space-y-2.5">
             {filteredParts.map((part) => {
               const isLow = part.displayStock <= part.displayMin;
+              const isEditing = editingId === part.id;
+
               return (
                 <div
                   key={part.id}
                   className="space-y-2 rounded-xl border border-slate-200 bg-white p-3"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <p className="truncate text-sm font-bold text-slate-900">
                           {part.displayName}
                         </p>
@@ -669,15 +867,32 @@ export default function Parts() {
                             Low Stock
                           </span>
                         )}
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {part.displayStatus}
+                        </span>
                       </div>
                       <p className="text-xs text-slate-500">
-                        কোড: {part.displayCode} | কেনা: ₹{part.displayCost} |
-                        Retail: ₹{part.displayRetail} | Mechanic: ₹
-                        {part.displayMechanic} | min: {part.displayMin}
+                        কোড: {part.displayCode} | মডেল: {part.displayModel} |
+                        ব্র্যান্ড: {part.displayBrand} | র‍্যাক: {part.displayRack}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        কেনা: ₹{part.displayCost} | Retail: ₹{part.displayRetail}{' '}
+                        | Mechanic: ₹{part.displayMechanic} | min: {part.displayMin}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditing ? setEditingId(null) : startEditingPart(part)
+                        }
+                        className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                        title="Edit Details"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handleAdjustStock(part, -1)}
@@ -708,6 +923,155 @@ export default function Parts() {
                       )}
                     </div>
                   </div>
+
+                  {isEditing && (
+                    <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <input
+                          type="text"
+                          placeholder="নাম"
+                          value={editForm.name}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, name: e.target.value })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="বাইক মডেল"
+                          value={editForm.bike_model}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              bike_model: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="ব্র্যান্ড"
+                          value={editForm.brand}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, brand: e.target.value })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          placeholder="র‍্যাক লোকেশন"
+                          value={editForm.rack_location}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              rack_location: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                        <select
+                          value={editForm.restock_status}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              restock_status: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="in_stock">In Stock</option>
+                          <option value="low_stock">Low Stock</option>
+                          <option value="out_of_stock">Out of Stock</option>
+                          <option value="ordered">Ordered</option>
+                        </select>
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="কেনা"
+                          value={editForm.cost_price}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              cost_price: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="Retail"
+                          value={editForm.retail_price}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              retail_price: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="Mechanic"
+                          value={editForm.mechanic_price}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              mechanic_price: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          placeholder="স্টক"
+                          value={editForm.stock_qty}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              stock_qty: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          placeholder="Min"
+                          value={editForm.min_stock}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              min_stock: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
+                        >
+                          বাতিল
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingId === part.id}
+                          onClick={() => handleSaveEditPart(part)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {updatingId === part.id ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করো'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2">
                     <input
