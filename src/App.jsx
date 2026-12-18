@@ -43,7 +43,7 @@ function DueLedgerSection() {
             ডিউ তালিকা (মোট বাকি: ₹{totalDue})
           </h3>
           <p className="text-sm text-slate-500">
-            ক্রেতা বা মেকানিকের নাম, ফোন নম্বর ও বকেয়ার হিসাব
+            ক্রেতা/মিস্ত্রির নাম, ফোন, কী পার্টস কিনেছে ও বকেয়ার হিসাব
           </p>
         </div>
 
@@ -52,7 +52,7 @@ function DueLedgerSection() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="নাম বা ফোন দিয়ে খুঁজুন..."
+            placeholder="নাম, ফোন বা পার্টস খুঁজুন..."
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
           />
           <select
@@ -80,6 +80,7 @@ function DueLedgerSection() {
               <tr className="border-b border-slate-200 text-slate-600">
                 <th className="py-2 pr-3">নাম</th>
                 <th className="py-2 pr-3">ফোন নম্বর</th>
+                <th className="py-2 pr-3">কী কিনেছে</th>
                 <th className="py-2 pr-3">বিল</th>
                 <th className="py-2 pr-3">তারিখ</th>
                 <th className="py-2 text-right">বকেয়া (Due)</th>
@@ -90,6 +91,7 @@ function DueLedgerSection() {
                 <tr key={r.billId || r.billNumber} className="border-b border-slate-100">
                   <td className="py-2 pr-3 font-medium text-slate-900">{r.customerName}</td>
                   <td className="py-2 pr-3 text-slate-700">{r.customerPhone}</td>
+                  <td className="py-2 pr-3 text-slate-700">{r.itemsSummary}</td>
                   <td className="py-2 pr-3 text-slate-700">{r.billNumber}</td>
                   <td className="py-2 pr-3 text-slate-700">
                     {r.createdAt ? new Date(r.createdAt).toLocaleDateString('bn-IN') : '-'}
