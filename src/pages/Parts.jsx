@@ -5,7 +5,7 @@ import { isStrictlyOwner } from '../utils/ownerDeleteGuard';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
 import { BarcodePdfModal } from '../components/BarcodePdfModal';
 import { AppShell } from '../components/layout/AppShell';
-import { Html5Qrcode } from 'html5-qrcode';
+import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
   Camera,
   CheckCircle2,
@@ -53,12 +53,16 @@ export default function Parts() {
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
   const [scanning, setScanning] = useState(false);
   const scannerRef = useRef(null);
+  const isMountedRef = useRef(true);
   const scannerContainerId = 'parts-qr-scanner';
 
   useEffect(() => {
+    isMountedRef.current = true;
     loadInitialData();
     return () => {
-      stopScanner();
+      isMountedRef.current = false;
+      stopSafeScanner(scannerRef.current);
+      scannerRef.current = null;
     };
   }, []);
 
@@ -103,41 +107,57 @@ export default function Parts() {
     setLoading(false);
   }
 
-  async function startScanner() {
-    if (scanning) return;
-    setScanning(true);
-    setError('');
-    try {
-      const html5QrCode = new Html5Qrcode(scannerContainerId);
-      scannerRef.current = html5QrCode;
-      await html5QrCode.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 220, height: 140 } },
-        (decodedText) => {
-          setForm((prev) => ({
-            ...prev,
-            barcode: decodedText,
-            sku: prev.sku || decodedText,
-          }));
-          stopScanner();
-        },
-        () => {}
-      );
-    } catch {
-      setError('ক্যামেরা চালু করা যায়নি। অনুমতি দেওয়া আছে কি না চেক করো।');
+  async function stopScanner() {
+    const activeScanner = scannerRef.current;
+    scannerRef.current = null;
+    await stopSafeScanner(activeScanner);
+    if (isMountedRef.current) {
       setScanning(false);
     }
   }
 
-  async function stopScanner() {
-    if (scannerRef.current) {
-      try {
-        await scannerRef.current.stop();
-        await scannerRef.current.clear();
-      } catch {}
-      scannerRef.current = null;
+  async function startScanner() {
+    if (scanning) return;
+    setScanning(true);
+    setError('');
+
+    await stopSafeScanner(scannerRef.current);
+    scannerRef.current = null;
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    if (!isMountedRef.current) return;
+
+    const instance = await startSafeScanner(
+      scannerContainerId,
+      (decodedText) => {
+        const cleaned = String(decodedText || '').trim();
+        if (!cleaned) return;
+        setForm((prev) => ({
+          ...prev,
+          barcode: cleaned,
+          sku: prev.sku || cleaned,
+        }));
+        stopScanner();
+      },
+      (friendlyError) => {
+        if (!isMountedRef.current) return;
+        setError(
+          friendlyError ||
+            'ক্যামেরা চালু করা যায়নি। অনুমতি দেওয়া আছে কি না চেক করো।'
+        );
+        setScanning(false);
+      }
+    );
+
+    if (!isMountedRef.current) {
+      await stopSafeScanner(instance);
+      return;
     }
-    setScanning(false);
+
+    scannerRef.current = instance;
+    if (!instance) {
+      setScanning(false);
+    }
   }
 
   async function handleAddPart(e) {
@@ -151,6 +171,10 @@ export default function Parts() {
     }
 
     setSaving(true);
+    const retailVal = Number(form.retail_price || 0);
+    const mechanicVal =
+      form.mechanic_price !== '' ? Number(form.mechanic_price) : retailVal;
+
     const payload = {
       sku: form.sku.trim() || `SKU-${Date.now().toString().slice(-6)}`,
       barcode:
@@ -158,10 +182,10 @@ export default function Parts() {
         form.sku.trim() ||
         Date.now().toString().slice(-8),
       name: form.name.trim(),
-      category: form.category,
+      category: form.category || 'Engine & Clutch',
       cost_price: Number(form.cost_price || 0),
-      retail_price: Number(form.retail_price || 0),
-      mechanic_price: Number(form.mechanic_price || form.retail_price || 0),
+      retail_price: retailVal,
+      mechanic_price: mechanicVal,
       stock_qty: Number(form.stock_qty || 0),
       min_stock: Number(form.min_stock || 2),
     };
@@ -492,13 +516,14 @@ export default function Parts() {
           {scanning && (
             <div
               id={scannerContainerId}
-              className="overflow-hidden rounded-lg border border-slate-300"
+              className="min-h-[200px] overflow-hidden rounded-lg border border-slate-300 bg-slate-950"
             />
           )}
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             <input
               type="number"
+              step="0.01"
               placeholder="কেনা দাম"
               value={form.cost_price}
               onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
@@ -506,10 +531,21 @@ export default function Parts() {
             />
             <input
               type="number"
-              placeholder="বিক্রির দাম"
+              step="0.01"
+              placeholder="Retail দাম"
               value={form.retail_price}
               onChange={(e) =>
                 setForm({ ...form, retail_price: e.target.value })
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder="Mechanic দাম"
+              value={form.mechanic_price}
+              onChange={(e) =>
+                setForm({ ...form, mechanic_price: e.target.value })
               }
               className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
             />
@@ -594,8 +630,11 @@ export default function Parts() {
                         )}
                       </div>
                       <p className="text-xs text-slate-500">
-                        কোড: {part.barcode || part.sku} | বিক্রয়: ₹
-                        {part.retail_price ?? 0} | min: {part.min_stock ?? 2}
+                        কোড: {part.barcode || part.sku} | কেনা: ₹
+                        {part.cost_price ?? 0} | Retail: ₹
+                        {part.retail_price ?? 0} | Mechanic: ₹
+                        {part.mechanic_price ?? part.retail_price ?? 0} | min:{' '}
+                        {part.min_stock ?? 2}
                       </p>
                     </div>
 
