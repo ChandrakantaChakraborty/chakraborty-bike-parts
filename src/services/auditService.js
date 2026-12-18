@@ -23,7 +23,7 @@ function normalizeRole(role) {
   return 'staff';
 }
 
-function pickCustomerInfo(bill = {}) {
+function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
   const customerName =
     bill.customer_name ||
     bill.mechanic_name ||
@@ -53,6 +53,18 @@ function pickCustomerInfo(bill = {}) {
   const dueAmount = Math.max(0, Number(rawDue) || 0);
   const createdAt = bill.created_at || bill.bill_date || bill.date || null;
 
+  const billItems = itemsByBillId.get(String(bill.id)) || [];
+  const itemsSummary =
+    billItems.length > 0
+      ? billItems
+          .map((it) => {
+            const name = it.part_name || it.name || `Part #${it.part_id}`;
+            const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
+            return `${name} × ${qty}`;
+          })
+          .join(', ')
+      : '-';
+
   return {
     billId: bill.id ?? null,
     billNumber:
@@ -63,6 +75,8 @@ function pickCustomerInfo(bill = {}) {
     paidAmount,
     dueAmount,
     createdAt,
+    items: billItems,
+    itemsSummary,
   };
 }
 
@@ -246,7 +260,7 @@ export function sortDueEntries(entries = [], sortBy = 'highest') {
 }
 
 export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
-  const { data, error } = await supabase
+  const { data: bills, error } = await supabase
     .from('bills')
     .select('*')
     .order('created_at', { ascending: false })
@@ -257,16 +271,36 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
     return { items: [], totalDue: 0 };
   }
 
+  const billIds = (bills || []).map((b) => b.id).filter(Boolean);
+  const itemsByBillId = new Map();
+
+  if (billIds.length > 0) {
+    const { data: items, error: itemsErr } = await supabase
+      .from('bill_items')
+      .select('bill_id, part_id, part_name, qty, unit_price, line_total')
+      .in('bill_id', billIds);
+
+    if (!itemsErr && Array.isArray(items)) {
+      for (const it of items) {
+        const key = String(it.bill_id);
+        const arr = itemsByBillId.get(key) || [];
+        arr.push(it);
+        itemsByBillId.set(key, arr);
+      }
+    }
+  }
+
   const query = String(search || '').trim().toLowerCase();
 
-  const dueItems = (data || [])
-    .map(pickCustomerInfo)
+  const dueItems = (bills || [])
+    .map((b) => pickCustomerInfo(b, itemsByBillId))
     .filter((entry) => entry.dueAmount > 0)
     .filter((entry) => {
       if (!query) return true;
       return (
         entry.customerName.toLowerCase().includes(query) ||
         entry.customerPhone.toLowerCase().includes(query) ||
+        entry.itemsSummary.toLowerCase().includes(query) ||
         String(entry.billNumber).toLowerCase().includes(query)
       );
     });
@@ -314,7 +348,13 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
   let totalRevenue = 0;
   let totalCost = 0;
 
+  const itemsByBillId = new Map();
   for (const item of billItems) {
+    const key = String(item.bill_id);
+    const arr = itemsByBillId.get(key) || [];
+    arr.push(item);
+    itemsByBillId.set(key, arr);
+
     const qty = Number(item.qty ?? item.quantity ?? 0) || 0;
     const unitPrice =
       Number(item.unit_price ?? item.price ?? item.retail_price ?? 0) || 0;
@@ -336,7 +376,7 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
     }
   }
 
-  const normalizedBills = bills.map(pickCustomerInfo);
+  const normalizedBills = bills.map((b) => pickCustomerInfo(b, itemsByBillId));
   const dueLedger = sortDueEntries(
     normalizedBills.filter((b) => b.dueAmount > 0),
     dueSortBy
