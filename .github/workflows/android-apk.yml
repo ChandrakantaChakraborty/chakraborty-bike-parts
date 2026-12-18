@@ -19,7 +19,7 @@ jobs:
           cache: 'npm'
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -40,13 +40,20 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Copy logo.png to Android mipmap icons
+      - name: Apply logo.png to Android icons (no duplicate XML conflict)
         run: |
-          for dir in android/app/src/main/res/mipmap-*; do
-            cp logo.png "$dir/ic_launcher.png"
-            cp logo.png "$dir/ic_launcher_round.png"
-            cp logo.png "$dir/ic_launcher_foreground.png"
-          done
+          if [ -f logo.png ]; then
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+            for dir in android/app/src/main/res/mipmap-*; do
+              case "$dir" in
+                *mipmap-anydpi-v26) continue ;;
+              esac
+              [ -d "$dir" ] || continue
+              cp -f logo.png "$dir/ic_launcher.png"
+              cp -f logo.png "$dir/ic_launcher_round.png"
+            done
+          fi
 
       - name: Build Debug APK
         run: |
