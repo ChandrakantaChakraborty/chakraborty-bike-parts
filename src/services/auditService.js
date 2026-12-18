@@ -10,11 +10,60 @@ const ROLE_ENUM_VALUES = new Set([
   'auditor',
 ]);
 
+export const DUE_SORT_OPTIONS = [
+  { value: 'oldest', label: 'পুরোনো -> নতুন ডিউ' },
+  { value: 'newest', label: 'নতুন -> পুরোনো ডিউ' },
+  { value: 'highest', label: 'বেশি -> কম ডিউ' },
+];
+
 function normalizeRole(role) {
   if (!role || typeof role !== 'string') return 'staff';
   const cleaned = role.trim().toLowerCase().replace(/\s+/g, '_');
   if (ROLE_ENUM_VALUES.has(cleaned)) return cleaned;
   return 'staff';
+}
+
+function pickCustomerInfo(bill = {}) {
+  const customerName =
+    bill.customer_name ||
+    bill.mechanic_name ||
+    bill.client_name ||
+    bill.buyer_name ||
+    bill.party_name ||
+    'Walk-in Customer';
+
+  const customerPhone =
+    bill.customer_phone ||
+    bill.mechanic_phone ||
+    bill.phone ||
+    bill.mobile ||
+    bill.contact_number ||
+    '-';
+
+  const totalAmount =
+    Number(bill.total_amount ?? bill.total ?? bill.grand_total ?? 0) || 0;
+  const paidAmount =
+    Number(bill.paid_amount ?? bill.amount_paid ?? bill.cash_paid ?? 0) || 0;
+  const rawDue =
+    bill.due_amount ??
+    bill.balance_due ??
+    bill.due ??
+    Math.max(0, totalAmount - paidAmount);
+
+  const dueAmount = Math.max(0, Number(rawDue) || 0);
+  const createdAt = bill.created_at || bill.bill_date || bill.date || null;
+
+  return {
+    billId: bill.id ?? null,
+    billNumber:
+      bill.bill_number || bill.invoice_no || (bill.id ? `#${bill.id}` : '-'),
+    customerName,
+    customerPhone,
+    totalAmount,
+    paidAmount,
+    dueAmount,
+    createdAt,
+  };
 }
 
 async function resolveActor({ userId, userName, userRole }) {
@@ -78,10 +127,30 @@ export async function recordActivityLog({
   if (!actionType) return { ok: false, error: 'Missing actionType' };
 
   const actor = await resolveActor({ userId, userName, userRole });
+  const metaObj = metadata && typeof metadata === 'object' ? metadata : {};
+
+  const customerName =
+    metaObj.customer_name ||
+    metaObj.customerName ||
+    metaObj.mechanic_name ||
+    null;
+  const customerPhone =
+    metaObj.customer_phone ||
+    metaObj.customerPhone ||
+    metaObj.phone ||
+    null;
+
   const safeMetadata = {
-    ...(metadata && typeof metadata === 'object' ? metadata : {}),
+    ...metaObj,
+    ...(customerName ? { customer_name: customerName } : {}),
+    ...(customerPhone ? { customer_phone: customerPhone } : {}),
     logged_at: new Date().toISOString(),
   };
+
+  const customerTag =
+    customerName || customerPhone
+      ? ` | Buyer: ${customerName || 'Unknown'} (${customerPhone || '-'})`
+      : '';
 
   const payload = {
     user_id: actor.userId,
@@ -91,9 +160,10 @@ export async function recordActivityLog({
     entity_type: String(entityType || 'system'),
     entity_id:
       entityId !== null && entityId !== undefined ? String(entityId) : null,
-    description:
+    description: `${
       description ||
-      (typeof metadata === 'string' ? metadata : String(actionType)),
+      (typeof metadata === 'string' ? metadata : String(actionType))
+    }${customerTag}`,
     metadata: safeMetadata,
   };
 
@@ -113,15 +183,14 @@ export async function recordActivityLog({
 
 export async function logActivity(action, details = {}) {
   try {
-    const isObject = details && typeof details === 'object' && !Array.isArray(details);
+    const isObject =
+      details && typeof details === 'object' && !Array.isArray(details);
     const detailObj = isObject ? details : {};
 
     const description =
       detailObj.description ||
       detailObj.message ||
-      (typeof details === 'string'
-        ? details
-        : JSON.stringify(detailObj));
+      (typeof details === 'string' ? details : JSON.stringify(detailObj));
 
     return await recordActivityLog({
       userId: detailObj.userId ?? detailObj.user_id ?? null,
@@ -154,14 +223,81 @@ export async function getRecentActivityLogs(limit = 50) {
   return data || [];
 }
 
-export async function fetchAuditSnapshot() {
+export function sortDueEntries(entries = [], sortBy = 'highest') {
+  const list = [...entries];
+
+  if (sortBy === 'oldest') {
+    return list.sort(
+      (a, b) =>
+        new Date(a.createdAt || 0).getTime() -
+        new Date(b.createdAt || 0).getTime()
+    );
+  }
+
+  if (sortBy === 'newest') {
+    return list.sort(
+      (a, b) =>
+        new Date(b.createdAt || 0).getTime() -
+        new Date(a.createdAt || 0).getTime()
+    );
+  }
+
+  return list.sort((a, b) => (b.dueAmount || 0) - (a.dueAmount || 0));
+}
+
+export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
+  const { data, error } = await supabase
+    .from('bills')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(300);
+
+  if (error) {
+    console.error('Failed to fetch due ledger:', error.message);
+    return { items: [], totalDue: 0 };
+  }
+
+  const query = String(search || '').trim().toLowerCase();
+
+  const dueItems = (data || [])
+    .map(pickCustomerInfo)
+    .filter((entry) => entry.dueAmount > 0)
+    .filter((entry) => {
+      if (!query) return true;
+      return (
+        entry.customerName.toLowerCase().includes(query) ||
+        entry.customerPhone.toLowerCase().includes(query) ||
+        String(entry.billNumber).toLowerCase().includes(query)
+      );
+    });
+
+  const sortedItems = sortDueEntries(dueItems, sortBy);
+  const totalDue = sortedItems.reduce((sum, item) => sum + item.dueAmount, 0);
+
+  return {
+    items: sortedItems,
+    totalDue,
+  };
+}
+
+export async function fetchAuditSnapshot(dueSortBy = 'highest') {
   const [partsRes, billsRes, billItemsRes, logsRes] = await Promise.all([
     supabase
       .from('parts')
-      .select('id, part_name, sku, part_number, current_stock, stock_qty, cost_price, purchase_price, retail_mrp, retail_price, mechanic_rate, mechanic_price'),
-    supabase.from('bills').select('*').order('created_at', { ascending: false }).limit(100),
-    supabase.from('bill_items').select('*').limit(300),
-    supabase.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(100),
+      .select(
+        'id, part_name, sku, part_number, current_stock, stock_qty, cost_price, purchase_price, retail_mrp, retail_price, mechanic_rate, mechanic_price'
+      ),
+    supabase
+      .from('bills')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase.from('bill_items').select('*').limit(500),
+    supabase
+      .from('activity_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100),
   ]);
 
   const parts = partsRes.data || [];
@@ -180,9 +316,15 @@ export async function fetchAuditSnapshot() {
 
   for (const item of billItems) {
     const qty = Number(item.qty ?? item.quantity ?? 0) || 0;
-    const unitPrice = Number(item.unit_price ?? item.price ?? item.retail_price ?? 0) || 0;
+    const unitPrice =
+      Number(item.unit_price ?? item.price ?? item.retail_price ?? 0) || 0;
     const unitCost =
-      Number(item.unit_cost ?? item.cost_price ?? costMap.get(String(item.part_id)) ?? 0) || 0;
+      Number(
+        item.unit_cost ??
+          item.cost_price ??
+          costMap.get(String(item.part_id)) ??
+          0
+      ) || 0;
 
     totalRevenue += qty * unitPrice;
     totalCost += qty * unitCost;
@@ -194,12 +336,22 @@ export async function fetchAuditSnapshot() {
     }
   }
 
+  const normalizedBills = bills.map(pickCustomerInfo);
+  const dueLedger = sortDueEntries(
+    normalizedBills.filter((b) => b.dueAmount > 0),
+    dueSortBy
+  );
+  const totalDue = dueLedger.reduce((sum, item) => sum + item.dueAmount, 0);
+
   return {
     partsCount: parts.length,
     billsCount: bills.length,
     totalRevenue,
     totalCost,
     estimatedProfit: totalRevenue - totalCost,
+    totalDue,
+    dueLedger,
+    recentSalesWithBuyer: normalizedBills.slice(0, 30),
     logsCount: logs.length,
     recentLogs: logs.slice(0, 25),
     partsSample: parts.slice(0, 50),
