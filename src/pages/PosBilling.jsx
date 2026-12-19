@@ -254,7 +254,9 @@ export default function PosBilling() {
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
     if (isDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
-      setError('ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।');
+      setError(
+        'ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।'
+      );
       return;
     }
 
@@ -293,6 +295,11 @@ export default function PosBilling() {
         bill_id: billRow.id,
         part_id: item.part.id,
         part_name: item.part.part_name,
+        sku:
+          item.part.sku ||
+          item.part.part_number ||
+          item.part.barcode ||
+          String(item.part.id),
         qty: item.qty,
         unit_price: item.unitPrice,
         line_total: item.lineTotal,
@@ -583,7 +590,8 @@ export default function PosBilling() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ফোন নম্বর {isDueBill ? '(ডিউ আছে — ১০ ডিজিট আবশ্যক)' : '(ঐচ্ছিক, ১০ ডিজিট)'}
+              ফোন নম্বর{' '}
+              {isDueBill ? '(ডিউ আছে — ১০ ডিজিট আবশ্যক)' : '(ঐচ্ছিক, ১০ ডিজিট)'}
             </label>
             <input
               type="tel"
