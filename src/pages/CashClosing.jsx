@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Lock,
   ShieldCheck,
+  EyeOff,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
 
@@ -54,7 +55,6 @@ export default function CashClosing() {
       const fromTs = `${closingDate}T00:00:00`;
       const toTs = `${closingDate}T23:59:59.999`;
 
-      // শুধু নিজের বিলগুলোর হিসাব (আলাদা ড্রয়ার)
       const { data: salesData, error: salesErr } = await supabase
         .from('bills')
         .select('payment_method, paid_amount, due_amount, created_by')
@@ -79,7 +79,6 @@ export default function CashClosing() {
       );
       setSummary(nextSummary);
 
-      // আজকের তারিখে নিজের ড্রয়ার রেকর্ড
       const { data: mine, error: mineErr } = await supabase
         .from('cash_closings')
         .select('*')
@@ -101,7 +100,6 @@ export default function CashClosing() {
         setNotes('');
       }
 
-      // RLS অনুযায়ী: staff শুধু নিজেরটা, owner/super_admin সবারটা পাবে
       const { data: closingRows, error: closingErr } = await supabase
         .from('cash_closings')
         .select('*')
@@ -129,7 +127,6 @@ export default function CashClosing() {
     ? Number(myRecord?.opening_cash || 0)
     : Number(openingInput || 0);
 
-  // Opening + নিজের Cash Bills (Due আলাদা কার্ডে দেখানো হচ্ছে)
   const expectedCash = Number(
     (openingCashNum + summary.cashSales).toFixed(2)
   );
@@ -218,7 +215,7 @@ export default function CashClosing() {
 
     const diff = Number((entered - expectedCash).toFixed(2));
     const ok = window.confirm(
-      `Final Cash ₹${entered} আপলোড করবেন? (Opening: ₹${openingCashNum}, Cash Bills: ₹${summary.cashSales}, Due: ₹${summary.dueAdded}, Expected: ₹${expectedCash}, Diff: ₹${diff})`
+      `Final Cash ₹${entered} আপলোড করবেন? সাবমিট করার পর হিসাব লক হয়ে যাবে।`
     );
     if (!ok) return;
 
@@ -260,7 +257,7 @@ export default function CashClosing() {
         actionType: 'CASH_CLOSING',
         entityType: 'cash_closings',
         entityId: myRecord.id,
-        description: `Cash closing submitted for ${closingDate}. Opening: ₹${openingCashNum}, Cash: ₹${summary.cashSales}, Due: ₹${summary.dueAdded}, Expected: ₹${expectedCash}, Entered: ₹${entered}, Diff: ₹${diff}`,
+        description: `Blind cash closing submitted for ${closingDate}. Opening: ₹${openingCashNum}, Cash: ₹${summary.cashSales}, Due: ₹${summary.dueAdded}, Expected: ₹${expectedCash}, Entered: ₹${entered}, Diff: ₹${diff}`,
         metadata: {
           closing_date: closingDate,
           opening_cash: openingCashNum,
@@ -280,6 +277,16 @@ export default function CashClosing() {
       setSubmitting(false);
     }
   };
+
+  const savedGot = myRecord?.closing_cash ?? myRecord?.physical_cash_entered;
+  const savedExpected = Number(
+    myRecord?.expected_cash ?? myRecord?.system_expected_cash ?? expectedCash
+  );
+  const savedDiff = Number(
+    myRecord?.difference ??
+      myRecord?.cash_difference ??
+      (savedGot != null ? Number(savedGot) - savedExpected : 0)
+  );
 
   return (
     <div className="space-y-4 pb-6">
@@ -311,7 +318,7 @@ export default function CashClosing() {
         </div>
       )}
 
-      {/* Summary Cards */}
+      {/* Blind Summary Cards (Expected Cash লুকানো যতক্ষণ না Final Closing সাবমিট হয়) */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-3">
           <p className="text-[11px] text-slate-500">Opening Cash</p>
@@ -333,9 +340,15 @@ export default function CashClosing() {
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3">
           <p className="text-[11px] text-slate-500">Expected Cash</p>
-          <p className="text-base font-extrabold text-emerald-700">
-            ₹{expectedCash}
-          </p>
+          {isClosed || isPrivileged ? (
+            <p className="text-base font-extrabold text-emerald-700">
+              ₹{isClosed ? savedExpected : expectedCash}
+            </p>
+          ) : (
+            <p className="inline-flex items-center gap-1 text-xs font-bold text-slate-400">
+              <EyeOff className="h-3.5 w-3.5" /> ক্লোজিংয়ের পর
+            </p>
+          )}
         </div>
       </div>
 
@@ -391,11 +404,23 @@ export default function CashClosing() {
         </h2>
 
         <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-          হিসাব: Opening <strong>₹{openingCashNum}</strong> + Cash Bills{' '}
-          <strong>₹{summary.cashSales}</strong> = Expected{' '}
-          <strong className="text-sm text-slate-900">₹{expectedCash}</strong> •
-          UPI: <strong>₹{summary.upiSales}</strong> • Due:{' '}
-          <strong className="text-rose-700">₹{summary.dueAdded}</strong>
+          {isClosed || isPrivileged ? (
+            <>
+              হিসাব: Opening <strong>₹{openingCashNum}</strong> + Cash Bills{' '}
+              <strong>₹{summary.cashSales}</strong> = Expected{' '}
+              <strong className="text-sm text-slate-900">
+                ₹{isClosed ? savedExpected : expectedCash}
+              </strong>{' '}
+              • UPI: <strong>₹{summary.upiSales}</strong> • Due:{' '}
+              <strong className="text-rose-700">₹{summary.dueAdded}</strong>
+            </>
+          ) : (
+            <>
+              Blind Audit চালু: আগে ড্রয়ারের আসল ক্যাশ গুনে বসান। UPI:{' '}
+              <strong>₹{summary.upiSales}</strong> • Due:{' '}
+              <strong className="text-rose-700">₹{summary.dueAdded}</strong>
+            </>
+          )}
         </div>
 
         <div>
@@ -440,6 +465,26 @@ export default function CashClosing() {
             ? 'সেভ হচ্ছে...'
             : 'ক্যাশ জমা নিশ্চিত করুন'}
         </button>
+
+        {isClosed && savedGot != null && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+            <p className="font-semibold text-slate-800">
+              Expected: ₹{savedExpected} | Got: ₹{savedGot}
+            </p>
+            <p
+              className={`mt-0.5 inline-flex items-center gap-1 font-bold ${
+                savedDiff === 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              {savedDiff === 0 ? (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              )}
+              Diff: ₹{savedDiff}
+            </p>
+          </div>
+        )}
       </form>
 
       {/* History */}
@@ -469,6 +514,7 @@ export default function CashClosing() {
                   (got != null ? Number(got) - expected : 0)
               );
               const staffName = row.staff_name || row.user_name || 'Staff';
+              const rowClosed = row.status === 'closed' || got != null;
 
               return (
                 <div
@@ -478,26 +524,35 @@ export default function CashClosing() {
                   <div>
                     <p className="font-bold text-slate-900">{staffName}</p>
                     <p className="text-slate-500">
-                      {row.closing_date || '-'} • Opening ₹{opening} + Cash ₹
-                      {cashSales} (Due ₹{dueAdded})
+                      {row.closing_date || '-'} • Opening ₹{opening} • Due ₹
+                      {dueAdded}
+                      {(isPrivileged || rowClosed) && ` • Cash ₹${cashSales}`}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="font-semibold text-slate-800">
-                      Expected: ₹{expected} | Got: ₹{got ?? '-'}
-                    </p>
-                    {got != null && (
-                      <p
-                        className={`inline-flex items-center gap-1 font-bold ${
-                          diff === 0 ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {diff === 0 ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        ) : (
-                          <AlertTriangle className="h-3.5 w-3.5" />
+                    {isPrivileged || rowClosed ? (
+                      <>
+                        <p className="font-semibold text-slate-800">
+                          Expected: ₹{expected} | Got: ₹{got ?? '-'}
+                        </p>
+                        {got != null && (
+                          <p
+                            className={`inline-flex items-center gap-1 font-bold ${
+                              diff === 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {diff === 0 ? (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            ) : (
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                            )}
+                            Diff: ₹{diff}
+                          </p>
                         )}
-                        Diff: ₹{diff}
+                      </>
+                    ) : (
+                      <p className="font-semibold text-amber-700">
+                        Opening Locked (Pending Close)
                       </p>
                     )}
                   </div>
