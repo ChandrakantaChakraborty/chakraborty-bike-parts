@@ -28,6 +28,9 @@ export default function PosBilling() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const [customerDueAlert, setCustomerDueAlert] = useState(null);
+  const [checkingDue, setCheckingDue] = useState(false);
+
   const [scanning, setScanning] = useState(false);
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -240,6 +243,72 @@ export default function PosBilling() {
 
   const isDueBill = paymentMethod === 'due' || dueAmount > 0;
 
+  // শুধু ডিউ/বাকি বিলের ক্ষেত্রে পুরনো ডিউ আছে কি না চেক করা
+  const fetchOldDueInfo = async (nameValue, phoneValue) => {
+    const cleanName = String(nameValue || '').trim();
+    const cleanPhone = String(phoneValue || '').replace(/\D/g, '').slice(0, 10);
+
+    if (!cleanPhone && cleanName.length < 2) {
+      return null;
+    }
+
+    let query = supabase
+      .from('bills')
+      .select('id, bill_number, customer_name, customer_phone, due_amount')
+      .gt('due_amount', 0);
+
+    if (cleanPhone) {
+      query = query.eq('customer_phone', cleanPhone);
+    } else {
+      query = query.ilike('customer_name', `%${cleanName}%`);
+    }
+
+    const { data, error: dueErr } = await query;
+    if (dueErr || !data || data.length === 0) {
+      return null;
+    }
+
+    const oldDueTotal = data.reduce(
+      (sum, b) => sum + Number(b.due_amount || 0),
+      0
+    );
+
+    return {
+      total: Number(oldDueTotal.toFixed(2)),
+      billsCount: data.length,
+    };
+  };
+
+  useEffect(() => {
+    if (!isDueBill) {
+      setCustomerDueAlert(null);
+      setCheckingDue(false);
+      return;
+    }
+
+    const cleanName = customerName.trim();
+    const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
+    if (!cleanPhone && cleanName.length < 2) {
+      setCustomerDueAlert(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingDue(true);
+      const info = await fetchOldDueInfo(cleanName, cleanPhone);
+      if (!cancelled) {
+        setCustomerDueAlert(info);
+        setCheckingDue(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isDueBill, customerName, customerPhone]);
+
   const handleCheckout = async (e) => {
     e.preventDefault();
     setError('');
@@ -263,6 +332,18 @@ export default function PosBilling() {
     if (!isDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       setError('ফোন নম্বর দিলে সঠিক ১০ ডিজিটের নম্বর দিন, নাহলে ফাঁকা রাখুন।');
       return;
+    }
+
+    if (isDueBill) {
+      const oldDue = await fetchOldDueInfo(cleanName, cleanPhone);
+      setCustomerDueAlert(oldDue);
+      if (oldDue) {
+        const label = cleanName || cleanPhone;
+        const ok = window.confirm(
+          `সতর্কতা: "${label}"-এর আগে থেকেই ₹${oldDue.total} ডিউ আছে (${oldDue.billsCount}টি বিল)। তবুও কি নতুন ডিউ বিল করবেন?`
+        );
+        if (!ok) return;
+      }
     }
 
     setSubmitting(true);
@@ -339,6 +420,7 @@ export default function PosBilling() {
       setCustomerName('');
       setCustomerPhone('');
       setPaidInput('');
+      setCustomerDueAlert(null);
       setMessage(
         `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${totalAmount}, বাকি: ₹${dueAmount}) এবং স্টক আপডেট হয়েছে।`
       );
@@ -639,6 +721,19 @@ export default function PosBilling() {
             />
           </div>
         </div>
+
+        {isDueBill && checkingDue && (
+          <p className="mt-3 text-xs text-slate-500">
+            পুরনো ডিউ যাচাই হচ্ছে...
+          </p>
+        )}
+
+        {isDueBill && customerDueAlert && (
+          <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+            সতর্কতা! এই কাস্টমারের আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে (
+            {customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
+          </div>
+        )}
 
         <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
           <div className="flex justify-between text-slate-700">
