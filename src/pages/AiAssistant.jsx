@@ -1,5 +1,14 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { GoogleGenAI } from '@google/genai';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from 'recharts';
 import { supabase } from '../config/supabase';
 import {
   Sparkles,
@@ -7,16 +16,69 @@ import {
   Trash2,
   ShieldCheck,
   MessageSquare,
+  Calendar,
+  BarChart3,
 } from 'lucide-react';
 
 const APP_SECTIONS_MAP = {
-  '/pos': 'POS Billing — Retail/Mechanic রেট, স্ক্যানার, কার্ট, ১০ ডিজিট ফোন ভ্যালিডেশন, বিল ও স্টক আপডেট',
-  '/inventory': 'Spare Parts — পার্টস লিস্ট, স্টক, রেট ও cost_price ব্যবস্থাপনা',
-  '/blind-audit': 'Blind Audit — ফিজিক্যাল স্টক গণনা ও গরমিল যাচাই',
+  '/pos': 'POS Billing — Retail/Mechanic রেট, স্ক্যানার, কার্ট, বিল ও স্টক আপডেট',
+  '/inventory': 'Spare Parts — পার্টস লিস্ট, স্টক, রেট ও cost_price/purchase_price ব্যবস্থাপনা',
+  '/blind-audit': 'Blind Audit — শিফট-ভিত্তিক ফিজিক্যাল স্টক গণনা ও গরমিল যাচাই',
   '/cash-closing': 'Cash Closing — দিনশেষে ক্যাশ/UPI/ডিউ রিকনসিলিয়েশন',
   '/logs': 'Activity Logs — বিল তৈরি, ডিউ শোধ ও অন্যান্য অ্যাক্টিভিটি লগ',
-  '/ai': 'AI Auditor — বিজনেস অডিটর, ডিউ লেজার (বিস্তারিত ও শোধ) এবং Incognito Chat',
+  '/ai': 'AI Auditor — বিজনেস অডিটর, চার্ট, ডিউ লেজার ও Incognito Chat',
 };
+
+function toIsoDateLocal(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getPresetRange(preset) {
+  const now = new Date();
+  const today = toIsoDateLocal(now);
+
+  if (preset === '7d') {
+    const start = new Date(now);
+    start.setDate(now.getDate() - 6);
+    return { from: toIsoDateLocal(start), to: today };
+  }
+  if (preset === '30d' || preset === 'month') {
+    const start = new Date(now);
+    start.setDate(now.getDate() - 29);
+    return { from: toIsoDateLocal(start), to: today };
+  }
+  return { from: today, to: today };
+}
+
+function inferRangeFromQuestion(question, fallbackRange) {
+  const q = String(question || '').toLowerCase();
+  const explicitDates = q.match(/\b(20\d{2}-\d{2}-\d{2})\b/g);
+  if (explicitDates?.length >= 2) {
+    return { from: explicitDates[0], to: explicitDates[1] };
+  }
+  if (explicitDates?.length === 1) {
+    return { from: explicitDates[0], to: explicitDates[0] };
+  }
+  if (q.includes('আজ') || q.includes('ajker') || q.includes('today')) {
+    return getPresetRange('today');
+  }
+  if (q.includes('৭ দিন') || q.includes('7 din') || q.includes('week') || q.includes('সপ্তাহ')) {
+    return getPresetRange('7d');
+  }
+  if (
+    q.includes('১ মাস') ||
+    q.includes('1 mas') ||
+    q.includes('মাস') ||
+    q.includes('month') ||
+    q.includes('30 din')
+  ) {
+    return getPresetRange('30d');
+  }
+  return fallbackRange;
+}
 
 function cleanReplyText(raw) {
   if (!raw) return 'উত্তর পাওয়া যায়নি।';
@@ -24,12 +86,21 @@ function cleanReplyText(raw) {
 }
 
 export default function AiAssistant() {
+  const initialRange = getPresetRange('today');
+
   const [tab, setTab] = useState('auditor'); // 'auditor' | 'incognito'
+  const [preset, setPreset] = useState('today'); // 'today' | '7d' | '30d' | 'custom'
+  const [dateFrom, setDateFrom] = useState(initialRange.from);
+  const [dateTo, setDateTo] = useState(initialRange.to);
+
+  const [report, setReport] = useState(null);
+  const [reportLoading, setReportLoading] = useState(false);
+
   const [prompt, setPrompt] = useState('');
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার AI Business Auditor। আজকের বিল, স্টক গরমিল, লাভ-ক্ষতি বা অ্যাক্টিভিটি লগ নিয়ে যেকোনো প্রশ্ন করতে পারেন।',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "১ মাসের টপ পার্টস কোনগুলো?", "কারা কত ডিউ রেখেছে?"',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -38,87 +109,222 @@ export default function AiAssistant() {
 
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
 
-  const fetchShopContext = async () => {
-    const [
-      { data: parts, error: partsErr },
-      { data: bills, error: billsErr },
-      { data: billItems, error: itemsErr },
-      { data: audits, error: auditsErr },
-      { data: logs, error: logsErr },
-    ] = await Promise.all([
-      supabase
-        .from('parts')
-        .select(
-          'id, part_name, part_number, sku, current_stock, min_stock_alert, retail_mrp, mechanic_rate, cost_price'
-        )
-        .limit(80),
-      supabase
-        .from('bills')
-        .select(
-          'id, bill_number, customer_type, customer_name, payment_method, total_amount, paid_amount, due_amount, created_at'
-        )
-        .order('created_at', { ascending: false })
-        .limit(40),
-      supabase
-        .from('bill_items')
-        .select('bill_id, part_id, part_name, sku, qty, unit_price, line_total')
-        .order('id', { ascending: false })
-        .limit(120),
-      supabase
-        .from('blind_audits')
-        .select(
-          'part_name, expected_stock, counted_stock, status, audit_date'
-        )
-        .order('created_at', { ascending: false })
-        .limit(15),
-      supabase
-        .from('activity_logs')
-        .select('user_name, action_type, description, created_at')
-        .order('created_at', { ascending: false })
-        .limit(25),
-    ]);
+  const fetchManagerReport = useCallback(async (fromDate, toDate) => {
+    setReportLoading(true);
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc(
+        'get_manager_report',
+        { p_from: fromDate, p_to: toDate }
+      );
 
-    if (partsErr) console.warn('AI context parts error:', partsErr.message);
-    if (billsErr) console.warn('AI context bills error:', billsErr.message);
-    if (itemsErr) console.warn('AI context bill_items error:', itemsErr.message);
-    if (auditsErr) console.warn('AI context audits error:', auditsErr.message);
-    if (logsErr) console.warn('AI context logs error:', logsErr.message);
+      if (!rpcErr && rpcData) {
+        const normalized =
+          typeof rpcData === 'string' ? JSON.parse(rpcData) : rpcData;
+        setReport(normalized);
+        return normalized;
+      }
 
-    const partCostMap = new Map(
-      (parts || []).map((p) => [p.id, Number(p.cost_price ?? 0)])
-    );
+      // Fallback: সরাসরি টেবিল থেকে একক সোর্স (Single Source of Truth) হিসাব
+      const fromIso = `${fromDate}T00:00:00`;
+      const toIso = `${toDate}T23:59:59.999`;
 
-    const profitSummary = (billItems || []).reduce(
-      (acc, item) => {
-        const qty = Number(item.qty || 0);
-        const sellTotal = Number(item.line_total ?? qty * Number(item.unit_price || 0));
-        const unitCost = partCostMap.get(item.part_id) ?? 0;
+      const [
+        { data: rangeBills, error: rangeBillsErr },
+        { data: allDueBills, error: dueErr },
+        { data: partsRows, error: partsErr },
+        { data: auditsRows, error: auditsErr },
+      ] = await Promise.all([
+        supabase
+          .from('bills')
+          .select(
+            'id, bill_number, customer_name, payment_method, total_amount, paid_amount, due_amount, created_by, created_at'
+          )
+          .gte('created_at', fromIso)
+          .lte('created_at', toIso),
+        supabase
+          .from('bills')
+          .select('id, customer_name, due_amount, bill_number, created_at')
+          .gt('due_amount', 0),
+        supabase
+          .from('parts')
+          .select(
+            'id, part_name, name, current_stock, stock_qty, min_stock_alert, min_stock, cost_price, purchase_price, retail_mrp'
+          ),
+        supabase
+          .from('blind_audits')
+          .select('id, part_name, status, discrepancy, audited_by_name, created_at')
+          .gte('created_at', fromIso)
+          .lte('created_at', toIso),
+      ]);
+
+      if (rangeBillsErr) throw rangeBillsErr;
+      if (dueErr) throw dueErr;
+      if (partsErr) throw partsErr;
+      if (auditsErr) throw auditsErr;
+
+      const bills = rangeBills || [];
+      const salesTotal = bills.reduce(
+        (s, b) => s + Number(b.total_amount || 0),
+        0
+      );
+      const paidTotal = bills.reduce(
+        (s, b) => s + Number(b.paid_amount || 0),
+        0
+      );
+      const cashTotal = bills
+        .filter((b) => String(b.payment_method || '').toLowerCase() === 'cash')
+        .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+      const upiTotal = bills
+        .filter((b) => String(b.payment_method || '').toLowerCase() === 'upi')
+        .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+
+      const dueRows = allDueBills || [];
+      const totalDue = dueRows.reduce(
+        (s, b) => s + Number(b.due_amount || 0),
+        0
+      );
+
+      const billIds = bills.map((b) => b.id);
+      let billItems = [];
+      if (billIds.length > 0) {
+        const { data: itemsData } = await supabase
+          .from('bill_items')
+          .select('bill_id, part_id, part_name, qty, unit_price, line_total')
+          .in('bill_id', billIds);
+        billItems = itemsData || [];
+      }
+
+      const partMap = new Map(
+        (partsRows || []).map((p) => [
+          p.id,
+          {
+            name: p.part_name || p.name || `Part #${p.id}`,
+            cost: Number(p.cost_price ?? p.purchase_price ?? 0),
+            stock: Number(p.current_stock ?? p.stock_qty ?? 0),
+            minStock: Number(p.min_stock_alert ?? p.min_stock ?? 0),
+          },
+        ])
+      );
+
+      let knownCost = 0;
+      let knownRevenue = 0;
+      let missingCostCount = 0;
+      const partSalesMap = new Map();
+
+      for (const it of billItems) {
+        const qty = Number(it.qty || 0);
+        const lineTotal = Number(
+          it.line_total ?? qty * Number(it.unit_price || 0)
+        );
+        const pInfo = partMap.get(it.part_id);
+        const unitCost = pInfo?.cost ?? 0;
+
         if (unitCost > 0) {
-          acc.knownCostTotal += unitCost * qty;
-          acc.knownSellTotal += sellTotal;
+          knownCost += unitCost * qty;
+          knownRevenue += lineTotal;
         } else {
-          acc.missingCostItemsCount += 1;
+          missingCostCount += 1;
         }
-        return acc;
-      },
-      { knownCostTotal: 0, knownSellTotal: 0, missingCostItemsCount: 0 }
-    );
 
-    return JSON.stringify({
-      sections: APP_SECTIONS_MAP,
-      parts: parts || [],
-      bills: bills || [],
-      billItems: billItems || [],
-      profitSummary: {
-        ...profitSummary,
-        estimatedGrossProfitOnKnownItems: Number(
-          (profitSummary.knownSellTotal - profitSummary.knownCostTotal).toFixed(2)
+        const pName = it.part_name || pInfo?.name || `Part #${it.part_id}`;
+        partSalesMap.set(pName, (partSalesMap.get(pName) || 0) + lineTotal);
+      }
+
+      const staffMap = new Map();
+      for (const b of bills) {
+        const key = b.created_by || 'Unknown';
+        const prev = staffMap.get(key) || {
+          staff_id: key,
+          bills_count: 0,
+          sales_total: 0,
+        };
+        prev.bills_count += 1;
+        prev.sales_total += Number(b.total_amount || 0);
+        staffMap.set(key, prev);
+      }
+
+      const topParts = Array.from(partSalesMap.entries())
+        .map(([part_name, revenue]) => ({ part_name, revenue }))
+        .sort((a, b) => b.revenue - a.revenue)
+        .slice(0, 6);
+
+      const lowStockParts = (partsRows || [])
+        .map((p) => ({
+          part_name: p.part_name || p.name || `Part #${p.id}`,
+          stock: Number(p.current_stock ?? p.stock_qty ?? 0),
+          min_stock: Number(p.min_stock_alert ?? p.min_stock ?? 0),
+        }))
+        .filter((p) => p.min_stock > 0 && p.stock <= p.min_stock)
+        .slice(0, 8);
+
+      const audits = auditsRows || [];
+      const mismatchCount = audits.filter((a) =>
+        String(a.status || '').toLowerCase().includes('mismatch')
+      ).length;
+
+      const fallbackReport = {
+        from_date: fromDate,
+        to_date: toDate,
+        source: 'fallback_query',
+        bills_count: bills.length,
+        sales_total: Number(salesTotal.toFixed(2)),
+        paid_total: Number(paidTotal.toFixed(2)),
+        cash_total: Number(cashTotal.toFixed(2)),
+        upi_total: Number(upiTotal.toFixed(2)),
+        total_due: Number(totalDue.toFixed(2)),
+        due_bills_count: dueRows.length,
+        known_cost_total: Number(knownCost.toFixed(2)),
+        known_revenue_total: Number(knownRevenue.toFixed(2)),
+        estimated_gross_profit: Number((knownRevenue - knownCost).toFixed(2)),
+        missing_cost_items_count: missingCostCount,
+        audits_count: audits.length,
+        mismatch_count: mismatchCount,
+        low_stock_count: lowStockParts.length,
+        low_stock_parts: lowStockParts,
+        top_parts: topParts,
+        staff_performance: Array.from(staffMap.values()).sort(
+          (a, b) => b.sales_total - a.sales_total
         ),
-      },
-      audits: audits || [],
-      logs: logs || [],
-    });
+        payment_chart: [
+          { name: 'Cash', amount: Number(cashTotal.toFixed(2)) },
+          { name: 'UPI', amount: Number(upiTotal.toFixed(2)) },
+          { name: 'Range Sales', amount: Number(salesTotal.toFixed(2)) },
+        ],
+      };
+
+      setReport(fallbackReport);
+      return fallbackReport;
+    } catch (err) {
+      setError(err?.message || 'রিপোর্ট ডেটা আনা যায়নি।');
+      return null;
+    } finally {
+      setReportLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchManagerReport(dateFrom, dateTo);
+  }, [dateFrom, dateTo, fetchManagerReport]);
+
+  const handlePresetClick = (nextPreset) => {
+    setPreset(nextPreset);
+    if (nextPreset === 'custom') return;
+    const range = getPresetRange(nextPreset);
+    setDateFrom(range.from);
+    setDateTo(range.to);
   };
+
+  const chartData = useMemo(() => {
+    if (!report) return [];
+    if (Array.isArray(report.payment_chart) && report.payment_chart.length > 0) {
+      return report.payment_chart;
+    }
+    return [
+      { name: 'Cash', amount: Number(report.cash_total || 0) },
+      { name: 'UPI', amount: Number(report.upi_total || 0) },
+      { name: 'Sales', amount: Number(report.sales_total || 0) },
+    ];
+  }, [report]);
 
   const handleSend = async (e) => {
     e.preventDefault();
@@ -149,12 +355,29 @@ export default function AiAssistant() {
       let finalPrompt = userText;
 
       if (isAuditor) {
-        const shopData = await fetchShopContext();
+        const inferred = inferRangeFromQuestion(userText, {
+          from: dateFrom,
+          to: dateTo,
+        });
+        if (inferred.from !== dateFrom || inferred.to !== dateTo) {
+          setPreset('custom');
+          setDateFrom(inferred.from);
+          setDateTo(inferred.to);
+        }
+
+        const verifiedReport = await fetchManagerReport(
+          inferred.from,
+          inferred.to
+        );
+
         finalPrompt = [
-          'You are a sharp Bike Spare Parts shop auditor for Chakraborty Bike Parts.',
+          'You are a strict SQL-grounded Business Manager for Chakraborty Bike Parts.',
           'Answer in simple Bengali or Banglish using plain text (do NOT use ** markdown bold markers).',
-          'For profit/loss questions, use profitSummary and billItems vs parts.cost_price. If missingCostItemsCount > 0, clearly mention which items lack cost_price instead of guessing exact net profit.',
-          `Supabase shop data:\n${shopData}`,
+          'RULE: Use ONLY the numbers inside VERIFIED_SQL_REPORT below. Never invent or alter sales, profit, due, counts, or names.',
+          'If missing_cost_items_count > 0, clearly note that profit is partial because some sold items lack cost_price/purchase_price.',
+          'If data for a specific question is missing in VERIFIED_SQL_REPORT, say clearly that it is not in the selected date range.',
+          `APP_SECTIONS:\n${JSON.stringify(APP_SECTIONS_MAP)}`,
+          `VERIFIED_SQL_REPORT:\n${JSON.stringify(verifiedReport || {})}`,
           `Question: ${userText}`,
         ].join('\n\n');
       }
@@ -207,6 +430,114 @@ export default function AiAssistant() {
         </button>
       </div>
 
+      {tab === 'auditor' && (
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Calendar className="h-4 w-4 text-blue-600" />
+              {[
+                { id: 'today', label: 'আজকের' },
+                { id: '7d', label: '৭ দিন' },
+                { id: '30d', label: '১ মাস' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handlePresetClick(p.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                    preset === p.id
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setPreset('custom');
+                  setDateFrom(e.target.value);
+                }}
+                className="rounded-lg border border-slate-300 px-2 py-1"
+              />
+              <span className="text-slate-400">→</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setPreset('custom');
+                  setDateTo(e.target.value);
+                }}
+                className="rounded-lg border border-slate-300 px-2 py-1"
+              />
+            </div>
+          </div>
+
+          {reportLoading ? (
+            <p className="py-2 text-xs text-slate-500">
+              SQL রিপোর্ট যাচাই হচ্ছে...
+            </p>
+          ) : (
+            report && (
+              <>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <p className="text-[11px] text-slate-500">বিক্রি (রেঞ্জ)</p>
+                    <p className="text-sm font-extrabold text-slate-900">
+                      ₹{Number(report.sales_total || 0).toFixed(0)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <p className="text-[11px] text-slate-500">
+                      আনুমানিক গ্রস প্রফিট
+                    </p>
+                    <p className="text-sm font-extrabold text-emerald-700">
+                      ₹{Number(report.estimated_gross_profit || 0).toFixed(0)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <p className="text-[11px] text-slate-500">মোট ডিউ (লাইভ)</p>
+                    <p className="text-sm font-extrabold text-rose-600">
+                      ₹{Number(report.total_due || 0).toFixed(0)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <p className="text-[11px] text-slate-500">
+                      লো-স্টক / মিসম্যাচ
+                    </p>
+                    <p className="text-sm font-extrabold text-amber-700">
+                      {report.low_stock_count ?? 0} /{' '}
+                      {report.mismatch_count ?? 0}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="h-44 w-full rounded-lg border border-slate-100 bg-slate-50/50 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                    <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
+                    Cash / UPI / Sales Chart ({dateFrom} → {dateTo})
+                  </div>
+                  <ResponsiveContainer width="100%" height="85%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Bar dataKey="amount" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </>
+            )
+          )}
+        </div>
+      )}
+
       {tab === 'incognito' && (
         <div className="flex items-center justify-between rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">
           <span>এখানে চ্যাট ডাটাবেসে সেভ হয় না। রিফ্রেশ করলে মুছে যাবে।</span>
@@ -226,7 +557,7 @@ export default function AiAssistant() {
         </div>
       )}
 
-      <div className="min-h-[260px] max-h-[420px] space-y-2.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
+      <div className="min-h-[240px] max-h-[400px] space-y-2.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3">
         {activeMessages.length === 0 ? (
           <p className="py-10 text-center text-xs text-slate-400">
             ব্যক্তিগত বা নতুন আইডিয়া নিয়ে যেকোনো প্রশ্ন লিখুন...
@@ -260,7 +591,7 @@ export default function AiAssistant() {
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: আজকে কত টাকার বিল হয়েছে বা কোনো গরমিল আছে?'
+              ? 'যেমন: আজকের বিক্রি কত? বা ১ মাসের টপ পার্টস কী?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
