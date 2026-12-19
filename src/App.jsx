@@ -1,6 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useLocation,
+} from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
 import { AppShell } from './components/layout/AppShell';
 import Login from './pages/Login';
@@ -15,6 +27,59 @@ import {
   getDueLedger,
   settleDuePayment,
 } from './services/auditService';
+
+const AuditLockContext = createContext({
+  auditLocked: false,
+  setAuditLocked: () => {},
+});
+
+export function useAuditLock() {
+  return useContext(AuditLockContext);
+}
+
+function AuditLockProvider({ children }) {
+  const [auditLocked, setAuditLockedState] = useState(false);
+
+  const setAuditLocked = useCallback((locked) => {
+    setAuditLockedState(Boolean(locked));
+  }, []);
+
+  return (
+    <AuditLockContext.Provider value={{ auditLocked, setAuditLocked }}>
+      {children}
+    </AuditLockContext.Provider>
+  );
+}
+
+function AuditLockedRoute({ children }) {
+  const { auditLocked } = useAuditLock();
+  const { profile, isOwner } = useAuth();
+  const location = useLocation();
+
+  const role = String(profile?.role || '').toLowerCase();
+  const isPrivileged =
+    Boolean(isOwner) || role === 'owner' || role === 'super_admin';
+
+  if (isPrivileged && auditLocked && location.pathname !== '/blind-audit') {
+    return <Navigate to="/blind-audit" replace />;
+  }
+
+  return children;
+}
+
+function BlindAuditRouteView() {
+  const { setAuditLocked } = useAuditLock();
+
+  useEffect(() => {
+    return () => setAuditLocked(false);
+  }, [setAuditLocked]);
+
+  return (
+    <AppShell title="Blind Audit">
+      <BlindAudit onAuditLockChange={setAuditLocked} />
+    </AppShell>
+  );
+}
 
 function DueLedgerSection() {
   const [sortBy, setSortBy] = useState('oldest');
@@ -245,79 +310,89 @@ function AiAuditorRouteView() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
+      <AuditLockProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<Login />} />
 
-          <Route
-            path="/pos"
-            element={
-              <ProtectedRoute>
-                <AppShell title="POS Billing">
-                  <PosBilling />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/pos"
+              element={
+                <ProtectedRoute>
+                  <AuditLockedRoute>
+                    <AppShell title="POS Billing">
+                      <PosBilling />
+                    </AppShell>
+                  </AuditLockedRoute>
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/inventory"
-            element={
-              <ProtectedRoute>
-                <AppShell title="Spare Parts">
-                  <Parts />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/inventory"
+              element={
+                <ProtectedRoute>
+                  <AuditLockedRoute>
+                    <AppShell title="Spare Parts">
+                      <Parts />
+                    </AppShell>
+                  </AuditLockedRoute>
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/blind-audit"
-            element={
-              <ProtectedRoute>
-                <AppShell title="Blind Audit">
-                  <BlindAudit />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/blind-audit"
+              element={
+                <ProtectedRoute>
+                  <BlindAuditRouteView />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/cash-closing"
-            element={
-              <ProtectedRoute>
-                <AppShell title="Cash Closing">
-                  <CashClosing />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/cash-closing"
+              element={
+                <ProtectedRoute>
+                  <AuditLockedRoute>
+                    <AppShell title="Cash Closing">
+                      <CashClosing />
+                    </AppShell>
+                  </AuditLockedRoute>
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/logs"
-            element={
-              <ProtectedRoute requireOwner>
-                <AppShell title="Activity Logs">
-                  <ActivityLogs />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/logs"
+              element={
+                <ProtectedRoute requireOwner>
+                  <AuditLockedRoute>
+                    <AppShell title="Activity Logs">
+                      <ActivityLogs />
+                    </AppShell>
+                  </AuditLockedRoute>
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/ai"
-            element={
-              <ProtectedRoute requireOwner>
-                <AppShell title="AI Auditor">
-                  <AiAuditorRouteView />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/ai"
+              element={
+                <ProtectedRoute requireOwner>
+                  <AuditLockedRoute>
+                    <AppShell title="AI Auditor">
+                      <AiAuditorRouteView />
+                    </AppShell>
+                  </AuditLockedRoute>
+                </ProtectedRoute>
+              }
+            />
 
-          <Route path="*" element={<Navigate to="/pos" replace />} />
-        </Routes>
-      </BrowserRouter>
+            <Route path="*" element={<Navigate to="/pos" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuditLockProvider>
     </AuthProvider>
   );
 }
