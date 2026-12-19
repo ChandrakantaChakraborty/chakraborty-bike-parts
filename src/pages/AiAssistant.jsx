@@ -85,6 +85,31 @@ function cleanReplyText(raw) {
   return String(raw).replace(/\*\*/g, '');
 }
 
+function ChartTooltip({ active, payload, label, chartMode }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload || {};
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] shadow-sm">
+      <p className="font-bold text-slate-900">{row.fullName || label}</p>
+      <p className="text-blue-700">
+        {chartMode === 'parts' ? 'বিক্রি (Amount)' : 'পরিমাণ'}: ₹
+        {Number(row.amount || 0).toFixed(0)}
+      </p>
+      {chartMode === 'parts' && (
+        <>
+          <p className="text-emerald-700">
+            লাভ (Profit): ₹{Number(row.profit || 0).toFixed(0)}
+          </p>
+          <p className="text-slate-600">
+            বিক্রিত সংখ্যা: {Number(row.qtySold || 0)}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function AiAssistant() {
   const initialRange = getPresetRange('today');
 
@@ -101,7 +126,7 @@ export default function AiAssistant() {
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "১ মাসের টপ পার্টস কোনগুলো?", "কারা কত ডিউ রেখেছে?"',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "কোন পার্টসে কত লাভ হয়েছে?", "কারা কত ডিউ রেখেছে?"',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -228,7 +253,18 @@ export default function AiAssistant() {
         }
 
         const pName = it.part_name || pInfo?.name || `Part #${it.part_id}`;
-        partSalesMap.set(pName, (partSalesMap.get(pName) || 0) + lineTotal);
+        const prev = partSalesMap.get(pName) || {
+          part_name: pName,
+          revenue: 0,
+          qty_sold: 0,
+          profit: 0,
+        };
+        prev.revenue += lineTotal;
+        prev.qty_sold += qty;
+        if (unitCost > 0) {
+          prev.profit += lineTotal - unitCost * qty;
+        }
+        partSalesMap.set(pName, prev);
       }
 
       const staffMap = new Map();
@@ -244,8 +280,12 @@ export default function AiAssistant() {
         staffMap.set(key, prev);
       }
 
-      const topParts = Array.from(partSalesMap.entries())
-        .map(([part_name, revenue]) => ({ part_name, revenue }))
+      const topParts = Array.from(partSalesMap.values())
+        .map((p) => ({
+          ...p,
+          revenue: Number(p.revenue.toFixed(2)),
+          profit: Number(p.profit.toFixed(2)),
+        }))
         .sort((a, b) => b.revenue - a.revenue)
         .slice(0, 6);
 
@@ -320,22 +360,33 @@ export default function AiAssistant() {
     if (chartMode === 'parts') {
       return (report.top_parts || []).map((p) => ({
         name: String(p.part_name || '').slice(0, 14),
+        fullName: String(p.part_name || ''),
         amount: Number(p.revenue || 0),
+        profit: Number(p.profit || 0),
+        qtySold: Number(p.qty_sold || 0),
       }));
     }
     if (chartMode === 'staff') {
       return (report.staff_performance || []).map((s) => ({
         name: String(s.staff_name || s.staff_id || 'Unknown').slice(0, 14),
+        fullName: String(s.staff_name || s.staff_id || 'Unknown'),
         amount: Number(s.sales_total || 0),
       }));
     }
     if (Array.isArray(report.payment_chart) && report.payment_chart.length > 0) {
-      return report.payment_chart;
+      return report.payment_chart.map((item) => ({
+        ...item,
+        fullName: item.name,
+      }));
     }
     return [
-      { name: 'Cash', amount: Number(report.cash_total || 0) },
-      { name: 'UPI', amount: Number(report.upi_total || 0) },
-      { name: 'Sales', amount: Number(report.sales_total || 0) },
+      { name: 'Cash', fullName: 'Cash', amount: Number(report.cash_total || 0) },
+      { name: 'UPI', fullName: 'UPI', amount: Number(report.upi_total || 0) },
+      {
+        name: 'Sales',
+        fullName: 'Range Sales',
+        amount: Number(report.sales_total || 0),
+      },
     ];
   }, [report, chartMode]);
 
@@ -387,6 +438,7 @@ export default function AiAssistant() {
           'You are a strict SQL-grounded Business Manager for Chakraborty Bike Parts.',
           'Answer in simple Bengali or Banglish using plain text (do NOT use ** markdown bold markers).',
           'RULE: Use ONLY the numbers inside VERIFIED_SQL_REPORT below. Never invent or alter sales, profit, due, counts, or names.',
+          'For part-level profit questions, use top_parts[].profit and top_parts[].revenue.',
           'If missing_cost_items_count > 0, clearly note that profit is partial because some sold items lack cost_price/purchase_price.',
           'If data for a specific question is missing in VERIFIED_SQL_REPORT, say clearly that it is not in the selected date range.',
           `APP_SECTIONS:\n${JSON.stringify(APP_SECTIONS_MAP)}`,
@@ -530,7 +582,7 @@ export default function AiAssistant() {
                   </div>
                 </div>
 
-                <div className="h-48 w-full rounded-lg border border-slate-100 bg-slate-50/50 p-2">
+                <div className="h-52 w-full rounded-lg border border-slate-100 bg-slate-50/50 p-2">
                   <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
                     <span className="flex items-center gap-1">
                       <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
@@ -567,12 +619,21 @@ export default function AiAssistant() {
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                         <YAxis tick={{ fontSize: 11 }} />
-                        <Tooltip />
+                        <Tooltip content={<ChartTooltip chartMode={chartMode} />} />
                         <Bar
                           dataKey="amount"
+                          name="Amount"
                           fill="#2563eb"
                           radius={[6, 6, 0, 0]}
                         />
+                        {chartMode === 'parts' && (
+                          <Bar
+                            dataKey="profit"
+                            name="Profit"
+                            fill="#10b981"
+                            radius={[6, 6, 0, 0]}
+                          />
+                        )}
                       </BarChart>
                     </ResponsiveContainer>
                   )}
@@ -636,7 +697,7 @@ export default function AiAssistant() {
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: আজকের বিক্রি কত? বা ১ মাসের টপ পার্টস কী?'
+              ? 'যেমন: আজকের বিক্রি কত? বা কোন পার্টসে কত লাভ হয়েছে?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
