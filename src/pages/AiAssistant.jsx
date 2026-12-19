@@ -9,13 +9,27 @@ import {
   MessageSquare,
 } from 'lucide-react';
 
+const APP_SECTIONS_MAP = {
+  '/pos': 'POS Billing — Retail/Mechanic রেট, স্ক্যানার, কার্ট, ১০ ডিজিট ফোন ভ্যালিডেশন, বিল ও স্টক আপডেট',
+  '/inventory': 'Spare Parts — পার্টস লিস্ট, স্টক, রেট ও cost_price ব্যবস্থাপনা',
+  '/blind-audit': 'Blind Audit — ফিজিক্যাল স্টক গণনা ও গরমিল যাচাই',
+  '/cash-closing': 'Cash Closing — দিনশেষে ক্যাশ/UPI/ডিউ রিকনসিলিয়েশন',
+  '/logs': 'Activity Logs — বিল তৈরি, ডিউ শোধ ও অন্যান্য অ্যাক্টিভিটি লগ',
+  '/ai': 'AI Auditor — বিজনেস অডিটর, ডিউ লেজার (বিস্তারিত ও শোধ) এবং Incognito Chat',
+};
+
+function cleanReplyText(raw) {
+  if (!raw) return 'উত্তর পাওয়া যায়নি।';
+  return String(raw).replace(/\*\*/g, '');
+}
+
 export default function AiAssistant() {
   const [tab, setTab] = useState('auditor'); // 'auditor' | 'incognito'
   const [prompt, setPrompt] = useState('');
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার AI Business Auditor। আজকের বিল, স্টক গরমিল বা অ্যাক্টিভিটি লগ নিয়ে যেকোনো প্রশ্ন করতে পারেন।',
+      text: 'নমস্কার! আমি আপনার AI Business Auditor। আজকের বিল, স্টক গরমিল, লাভ-ক্ষতি বা অ্যাক্টিভিটি লগ নিয়ে যেকোনো প্রশ্ন করতে পারেন।',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -25,34 +39,85 @@ export default function AiAssistant() {
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
 
   const fetchShopContext = async () => {
-    const [{ data: parts }, { data: bills }, { data: audits }, { data: logs }] =
-      await Promise.all([
-        supabase
-          .from('parts')
-          .select('part_name, part_number, current_stock, min_stock_alert')
-          .limit(50),
-        supabase
-          .from('bills')
-          .select(
-            'bill_number, customer_type, payment_method, total_amount, due_amount, created_at'
-          )
-          .order('created_at', { ascending: false })
-          .limit(20),
-        supabase
-          .from('blind_audits')
-          .select(
-            'part_name, expected_stock, counted_stock, status, audit_date'
-          )
-          .order('created_at', { ascending: false })
-          .limit(10),
-        supabase
-          .from('activity_logs')
-          .select('user_name, action_type, description, created_at')
-          .order('created_at', { ascending: false })
-          .limit(20),
-      ]);
+    const [
+      { data: parts, error: partsErr },
+      { data: bills, error: billsErr },
+      { data: billItems, error: itemsErr },
+      { data: audits, error: auditsErr },
+      { data: logs, error: logsErr },
+    ] = await Promise.all([
+      supabase
+        .from('parts')
+        .select(
+          'id, part_name, part_number, sku, current_stock, min_stock_alert, retail_mrp, mechanic_rate, cost_price'
+        )
+        .limit(80),
+      supabase
+        .from('bills')
+        .select(
+          'id, bill_number, customer_type, customer_name, payment_method, total_amount, paid_amount, due_amount, created_at'
+        )
+        .order('created_at', { ascending: false })
+        .limit(40),
+      supabase
+        .from('bill_items')
+        .select('bill_id, part_id, part_name, sku, qty, unit_price, line_total')
+        .order('id', { ascending: false })
+        .limit(120),
+      supabase
+        .from('blind_audits')
+        .select(
+          'part_name, expected_stock, counted_stock, status, audit_date'
+        )
+        .order('created_at', { ascending: false })
+        .limit(15),
+      supabase
+        .from('activity_logs')
+        .select('user_name, action_type, description, created_at')
+        .order('created_at', { ascending: false })
+        .limit(25),
+    ]);
 
-    return JSON.stringify({ parts, bills, audits, logs });
+    if (partsErr) console.warn('AI context parts error:', partsErr.message);
+    if (billsErr) console.warn('AI context bills error:', billsErr.message);
+    if (itemsErr) console.warn('AI context bill_items error:', itemsErr.message);
+    if (auditsErr) console.warn('AI context audits error:', auditsErr.message);
+    if (logsErr) console.warn('AI context logs error:', logsErr.message);
+
+    const partCostMap = new Map(
+      (parts || []).map((p) => [p.id, Number(p.cost_price ?? 0)])
+    );
+
+    const profitSummary = (billItems || []).reduce(
+      (acc, item) => {
+        const qty = Number(item.qty || 0);
+        const sellTotal = Number(item.line_total ?? qty * Number(item.unit_price || 0));
+        const unitCost = partCostMap.get(item.part_id) ?? 0;
+        if (unitCost > 0) {
+          acc.knownCostTotal += unitCost * qty;
+          acc.knownSellTotal += sellTotal;
+        } else {
+          acc.missingCostItemsCount += 1;
+        }
+        return acc;
+      },
+      { knownCostTotal: 0, knownSellTotal: 0, missingCostItemsCount: 0 }
+    );
+
+    return JSON.stringify({
+      sections: APP_SECTIONS_MAP,
+      parts: parts || [],
+      bills: bills || [],
+      billItems: billItems || [],
+      profitSummary: {
+        ...profitSummary,
+        estimatedGrossProfitOnKnownItems: Number(
+          (profitSummary.knownSellTotal - profitSummary.knownCostTotal).toFixed(2)
+        ),
+      },
+      audits: audits || [],
+      logs: logs || [],
+    });
   };
 
   const handleSend = async (e) => {
@@ -85,7 +150,13 @@ export default function AiAssistant() {
 
       if (isAuditor) {
         const shopData = await fetchShopContext();
-        finalPrompt = `You are a sharp Bike Spare Parts shop auditor. Answer in simple Bengali/Banglish based on this latest Supabase shop data:\n${shopData}\n\nQuestion: ${userText}`;
+        finalPrompt = [
+          'You are a sharp Bike Spare Parts shop auditor for Chakraborty Bike Parts.',
+          'Answer in simple Bengali or Banglish using plain text (do NOT use ** markdown bold markers).',
+          'For profit/loss questions, use profitSummary and billItems vs parts.cost_price. If missingCostItemsCount > 0, clearly mention which items lack cost_price instead of guessing exact net profit.',
+          `Supabase shop data:\n${shopData}`,
+          `Question: ${userText}`,
+        ].join('\n\n');
       }
 
       const response = await ai.models.generateContent({
@@ -93,7 +164,7 @@ export default function AiAssistant() {
         contents: finalPrompt,
       });
 
-      const reply = response.text || 'উত্তর পাওয়া যায়নি।';
+      const reply = cleanReplyText(response.text);
 
       if (isAuditor) {
         setAuditorMessages((prev) => [...prev, { role: 'model', text: reply }]);
