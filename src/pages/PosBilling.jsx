@@ -238,6 +238,8 @@ export default function PosBilling() {
     Number((totalAmount - effectivePaid).toFixed(2))
   );
 
+  const isDueBill = paymentMethod === 'due' || dueAmount > 0;
+
   const handleCheckout = async (e) => {
     e.preventDefault();
     setError('');
@@ -248,13 +250,19 @@ export default function PosBilling() {
       return;
     }
 
+    const cleanName = customerName.trim();
+    const cleanPhone = customerPhone.trim();
+
+    if (isDueBill && !cleanPhone) {
+      setError('ডিউ বা বাকি বিল হলে ক্রেতা বা মিস্ত্রির ফোন নম্বর দিন।');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const { data: userData } = await supabase.auth.getUser();
       const userId = userData?.user?.id || null;
       const billNumber = `INV-${Date.now().toString().slice(-8)}`;
-      const cleanName = customerName.trim();
-      const cleanPhone = customerPhone.trim();
 
       const { data: billRow, error: billError } = await supabase
         .from('bills')
@@ -554,27 +562,36 @@ export default function PosBilling() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ক্রেতা বা মিস্ত্রির নাম (ঐচ্ছিক)
+              ক্রেতা বা মিস্ত্রির নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
             </label>
             <input
               type="text"
               placeholder="যেমন: Raju Garage"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+              className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
+                isDueBill
+                  ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
+                  : 'border-slate-300 focus:border-blue-600'
+              }`}
             />
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ফোন নম্বর (ঐচ্ছিক)
+              ফোন নম্বর {isDueBill ? '(ডিউ আছে — বাধ্যতামূলক)' : '(ঐচ্ছিক)'}
             </label>
             <input
               type="tel"
+              required={isDueBill}
               placeholder="যেমন: 98300xxxxx"
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+              className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
+                isDueBill
+                  ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
+                  : 'border-slate-300 focus:border-blue-600'
+              }`}
             />
           </div>
 
