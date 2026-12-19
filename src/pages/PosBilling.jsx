@@ -312,14 +312,10 @@ export default function PosBilling() {
       if (itemsError) throw itemsError;
 
       for (const item of cart) {
-        const nextStock = Math.max(
-          0,
-          Number(item.part.current_stock || 0) - item.qty
-        );
-        const { error: stockErr } = await supabase
-          .from('parts')
-          .update({ current_stock: nextStock })
-          .eq('id', item.part.id);
+        const { error: stockErr } = await supabase.rpc('deduct_part_stock', {
+          p_part_id: item.part.id,
+          p_qty: item.qty,
+        });
 
         if (stockErr) throw stockErr;
       }
