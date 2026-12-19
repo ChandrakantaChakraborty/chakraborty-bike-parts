@@ -16,11 +16,61 @@ export const DUE_SORT_OPTIONS = [
   { value: 'highest', label: 'বেশি -> কম ডিউ' },
 ];
 
+export const APP_SECTIONS_MAP = [
+  {
+    route: '/pos',
+    tab: 'POS Bill',
+    file: 'src/pages/PosBilling.jsx',
+    features: [
+      'Retail / Mechanic rate toggle',
+      'Barcode / QR camera scan & search',
+      'Cart quantity controls',
+      'Customer / Mechanic name',
+      'Customer phone box (shown whenever Due / partial due exists)',
+      'Cash / UPI / Due payment & partial paid input',
+    ],
+  },
+  {
+    route: '/inventory',
+    tab: 'Parts',
+    file: 'src/pages/Parts.jsx',
+    features: ['Spare parts CRUD', 'Cost price & retail/mechanic rates', 'Stock levels'],
+  },
+  {
+    route: '/blind-audit',
+    tab: 'Audit',
+    file: 'src/pages/BlindAudit.jsx',
+    features: ['Blind physical stock count', 'Variance check'],
+  },
+  {
+    route: '/cash-closing',
+    tab: 'Cash',
+    file: 'src/pages/CashClosing.jsx',
+    features: ['Day-end cash reconciliation', 'Drawer closing'],
+  },
+  {
+    route: '/logs',
+    tab: 'Logs',
+    file: 'src/pages/ActivityLogs.jsx',
+    features: ['Immutable activity logs', 'Actor profile & buyer metadata'],
+  },
+  {
+    route: '/ai',
+    tab: 'AI',
+    file: 'src/pages/AiAssistant.jsx + App.jsx (DueLedgerSection)',
+    features: [
+      'AI Auditor chat & profit/cost snapshot',
+      'Due Ledger with oldest/newest/highest sort & search',
+      'Per-row dropdown for purchased parts & qty',
+      'Partial/full due settlement input & save',
+    ],
+  },
+];
+
 function normalizeRole(role) {
   if (!role || typeof role !== 'string') return 'staff';
   const cleaned = role.trim().toLowerCase().replace(/\s+/g, '_');
-  if (ROLE_ENUM_VALUES.has(cleaned)) return cleaned;
-  return 'staff';
+  return ROLE_ENUM_VALUES.has(cleaned) ? cleaned : 'staff';
 }
 
 function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
@@ -60,7 +110,8 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
           .map((it) => {
             const name = it.part_name || it.name || `Part #${it.part_id}`;
             const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
-            return `${name} × ${qty}`;
+            const unitPrice = Number(it.unit_price ?? it.price ?? 0) || 0;
+            return `${name} × ${qty}${unitPrice ? ` (₹${unitPrice})` : ''}`;
           })
           .join(', ')
       : '-';
@@ -71,6 +122,7 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
       bill.bill_number || bill.invoice_no || (bill.id ? `#${bill.id}` : '-'),
     customerName,
     customerPhone,
+    paymentMethod: bill.payment_method || 'due',
     totalAmount,
     paidAmount,
     dueAmount,
@@ -314,6 +366,73 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
   };
 }
 
+export async function settleDuePayment({
+  billId,
+  amountPaidNow,
+  paymentMethod = 'cash',
+}) {
+  const payAmt = Number(amountPaidNow);
+  if (!billId || !Number.isFinite(payAmt) || payAmt <= 0) {
+    return { ok: false, error: 'সঠিক শোধের পরিমাণ দিন।' };
+  }
+
+  const { data: bill, error: fetchErr } = await supabase
+    .from('bills')
+    .select('*')
+    .eq('id', billId)
+    .single();
+
+  if (fetchErr || !bill) {
+    return { ok: false, error: fetchErr?.message || 'বিল পাওয়া যায়নি।' };
+  }
+
+  const totalAmount =
+    Number(bill.total_amount ?? bill.total ?? bill.grand_total ?? 0) || 0;
+  const prevPaid =
+    Number(bill.paid_amount ?? bill.amount_paid ?? bill.cash_paid ?? 0) || 0;
+  const prevDue = Math.max(
+    0,
+    Number(bill.due_amount ?? totalAmount - prevPaid) || 0
+  );
+
+  const appliedPay = Math.min(payAmt, prevDue);
+  const nextPaid = Number((prevPaid + appliedPay).toFixed(2));
+  const nextDue = Math.max(0, Number((prevDue - appliedPay).toFixed(2)));
+
+  const updatePayload = {
+    paid_amount: nextPaid,
+    due_amount: nextDue,
+    payment_method: nextDue === 0 ? paymentMethod : bill.payment_method || 'due',
+  };
+
+  const { data: updated, error: updErr } = await supabase
+    .from('bills')
+    .update(updatePayload)
+    .eq('id', billId)
+    .select()
+    .single();
+
+  if (updErr) {
+    return { ok: false, error: updErr.message };
+  }
+
+  await logActivity('SETTLE_DUE', {
+    entityType: 'bills',
+    entityId: billId,
+    description: `Due settled ₹${appliedPay} on ${bill.bill_number || `#${billId}`} via ${paymentMethod.toUpperCase()}. Remaining due: ₹${nextDue}`,
+    metadata: {
+      bill_number: bill.bill_number || billId,
+      customer_name: bill.customer_name || 'Walk-in Customer',
+      customer_phone: bill.customer_phone || '-',
+      settled_now: appliedPay,
+      remaining_due: nextDue,
+      payment_method: paymentMethod,
+    },
+  });
+
+  return { ok: true, bill: updated, settledNow: appliedPay, remainingDue: nextDue };
+}
+
 export async function fetchAuditSnapshot(dueSortBy = 'highest') {
   const [partsRes, billsRes, billItemsRes, logsRes] = await Promise.all([
     supabase
@@ -384,6 +503,7 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
   const totalDue = dueLedger.reduce((sum, item) => sum + item.dueAmount, 0);
 
   return {
+    appSectionsMap: APP_SECTIONS_MAP,
     partsCount: parts.length,
     billsCount: bills.length,
     totalRevenue,
