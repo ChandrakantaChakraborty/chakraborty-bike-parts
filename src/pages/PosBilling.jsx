@@ -251,10 +251,15 @@ export default function PosBilling() {
     }
 
     const cleanName = customerName.trim();
-    const cleanPhone = customerPhone.trim();
+    const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
-    if (isDueBill && !cleanPhone) {
-      setError('ডিউ বা বাকি বিল হলে ক্রেতা বা মিস্ত্রির ফোন নম্বর দিন।');
+    if (isDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError('ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।');
+      return;
+    }
+
+    if (!isDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError('ফোন নম্বর দিলে সঠিক ১০ ডিজিটের নম্বর দিন, নাহলে ফাঁকা রাখুন।');
       return;
     }
 
@@ -288,7 +293,6 @@ export default function PosBilling() {
         bill_id: billRow.id,
         part_id: item.part.id,
         part_name: item.part.part_name,
-        part_number: item.part.part_number,
         qty: item.qty,
         unit_price: item.unitPrice,
         line_total: item.lineTotal,
@@ -579,14 +583,19 @@ export default function PosBilling() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ফোন নম্বর {isDueBill ? '(ডিউ আছে — বাধ্যতামূলক)' : '(ঐচ্ছিক)'}
+              ফোন নম্বর {isDueBill ? '(ডিউ আছে — ১০ ডিজিট আবশ্যক)' : '(ঐচ্ছিক, ১০ ডিজিট)'}
             </label>
             <input
               type="tel"
+              inputMode="numeric"
+              maxLength={10}
               required={isDueBill}
-              placeholder="যেমন: 98300xxxxx"
+              placeholder="যেমন: 9830012345"
               value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
+              onChange={(e) => {
+                const onlyDigits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                setCustomerPhone(onlyDigits);
+              }}
               className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
                 isDueBill
                   ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
