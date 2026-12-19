@@ -90,6 +90,7 @@ export default function AiAssistant() {
 
   const [tab, setTab] = useState('auditor'); // 'auditor' | 'incognito'
   const [preset, setPreset] = useState('today'); // 'today' | '7d' | '30d' | 'custom'
+  const [chartMode, setChartMode] = useState('payment'); // 'payment' | 'parts' | 'staff'
   const [dateFrom, setDateFrom] = useState(initialRange.from);
   const [dateTo, setDateTo] = useState(initialRange.to);
 
@@ -316,6 +317,18 @@ export default function AiAssistant() {
 
   const chartData = useMemo(() => {
     if (!report) return [];
+    if (chartMode === 'parts') {
+      return (report.top_parts || []).map((p) => ({
+        name: String(p.part_name || '').slice(0, 14),
+        amount: Number(p.revenue || 0),
+      }));
+    }
+    if (chartMode === 'staff') {
+      return (report.staff_performance || []).map((s) => ({
+        name: String(s.staff_name || s.staff_id || 'Unknown').slice(0, 14),
+        amount: Number(s.sales_total || 0),
+      }));
+    }
     if (Array.isArray(report.payment_chart) && report.payment_chart.length > 0) {
       return report.payment_chart;
     }
@@ -324,7 +337,7 @@ export default function AiAssistant() {
       { name: 'UPI', amount: Number(report.upi_total || 0) },
       { name: 'Sales', amount: Number(report.sales_total || 0) },
     ];
-  }, [report]);
+  }, [report, chartMode]);
 
   const handleSend = async (e) => {
     e.preventDefault();
@@ -517,20 +530,52 @@ export default function AiAssistant() {
                   </div>
                 </div>
 
-                <div className="h-44 w-full rounded-lg border border-slate-100 bg-slate-50/50 p-2">
-                  <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-                    <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
-                    Cash / UPI / Sales Chart ({dateFrom} → {dateTo})
+                <div className="h-48 w-full rounded-lg border border-slate-100 bg-slate-50/50 p-2">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
+                    <span className="flex items-center gap-1">
+                      <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
+                      Chart ({dateFrom} → {dateTo})
+                    </span>
+                    <div className="flex gap-1">
+                      {[
+                        { id: 'payment', label: 'Payment' },
+                        { id: 'parts', label: 'Top Parts' },
+                        { id: 'staff', label: 'Staff' },
+                      ].map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setChartMode(c.id)}
+                          className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                            chartMode === c.id
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <ResponsiveContainer width="100%" height="85%">
-                    <BarChart data={chartData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
-                      <Bar dataKey="amount" fill="#2563eb" radius={[6, 6, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {chartData.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-slate-400">
+                      এই রেঞ্জে চার্টের ডেটা নেই।
+                    </p>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="84%">
+                      <BarChart data={chartData}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                        <YAxis tick={{ fontSize: 11 }} />
+                        <Tooltip />
+                        <Bar
+                          dataKey="amount"
+                          fill="#2563eb"
+                          radius={[6, 6, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
               </>
             )
