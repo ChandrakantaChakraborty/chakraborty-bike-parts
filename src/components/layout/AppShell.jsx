@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useAuditLock } from '../../App';
 import {
   Receipt,
   Boxes,
@@ -14,6 +15,7 @@ import {
 
 export function AppShell({ title, children }) {
   const { profile, isOwner, logout } = useAuth();
+  const { auditLocked } = useAuditLock();
   const { pathname } = useLocation();
   const [largeFont, setLargeFont] = useState(false);
 
@@ -27,6 +29,7 @@ export function AppShell({ title, children }) {
   const roleText = String(profile?.role || '').toLowerCase();
   const ownerAccess =
     Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
+  const lockActive = ownerAccess && Boolean(auditLocked);
 
   const allNavItems = [
     { to: '/pos', label: 'POS Bill', icon: Receipt, ownerOnly: false },
@@ -107,6 +110,24 @@ export function AppShell({ title, children }) {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.to;
+            const isDisabled = lockActive && item.to !== '/blind-audit';
+
+            if (isDisabled) {
+              return (
+                <button
+                  key={item.to}
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  title="অডিট জমা না দেওয়া পর্যন্ত লকড"
+                  className="flex flex-col items-center justify-center py-2 text-xs font-semibold text-slate-400 opacity-50 cursor-not-allowed"
+                >
+                  <Icon className="mb-0.5 h-5 w-5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            }
+
             return (
               <Link
                 key={item.to}
