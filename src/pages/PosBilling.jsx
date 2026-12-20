@@ -98,10 +98,11 @@ export default function PosBilling() {
     setCart((prev) =>
       prev.map((item) => {
         const unitPrice = getUnitPrice(item.part, customerType);
+        const qtyNum = Math.max(1, Number(item.qty) || 1);
         return {
           ...item,
           unitPrice,
-          lineTotal: unitPrice * item.qty,
+          lineTotal: unitPrice * qtyNum,
         };
       })
     );
@@ -123,7 +124,7 @@ export default function PosBilling() {
       setCart((prev) => {
         const idx = prev.findIndex((x) => x.part.id === part.id);
         if (idx > -1) {
-          const currentQty = prev[idx].qty;
+          const currentQty = Math.max(1, Number(prev[idx].qty) || 1);
           if (currentQty + 1 > available) {
             setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} পিস আছে।`);
             return prev;
@@ -275,7 +276,6 @@ export default function PosBilling() {
         }
       }
 
-      // Fallback: html5-qrcode scanFile if available
       const { Html5Qrcode } = await import('html5-qrcode');
       const tempId = 'pos-file-scanner-temp';
       let tempEl = document.getElementById(tempId);
@@ -307,7 +307,8 @@ export default function PosBilling() {
       prev
         .map((item) => {
           if (item.part.id !== partId) return item;
-          const nextQty = item.qty + delta;
+          const currentQty = Math.max(1, Number(item.qty) || 1);
+          const nextQty = currentQty + delta;
           if (nextQty <= 0) return null;
           const maxStock = Number(item.part.current_stock || 0);
           if (nextQty > maxStock) {
@@ -325,6 +326,47 @@ export default function PosBilling() {
           };
         })
         .filter(Boolean)
+    );
+  };
+
+  const setCartQty = (partId, rawValue) => {
+    setError('');
+    if (rawValue === '') {
+      setCart((prev) =>
+        prev.map((item) =>
+          item.part.id === partId ? { ...item, qty: '', lineTotal: 0 } : item
+        )
+      );
+      return;
+    }
+
+    const parsed = parseInt(rawValue, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return;
+    }
+
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.part.id !== partId) return item;
+        const maxStock = Number(item.part.current_stock || 0);
+        if (parsed > maxStock) {
+          setError(
+            `"${
+              item.part.part_name || 'Part'
+            }"-এর স্টক ${maxStock} পিসের বেশি নয়।`
+          );
+          return {
+            ...item,
+            qty: maxStock,
+            lineTotal: item.unitPrice * maxStock,
+          };
+        }
+        return {
+          ...item,
+          qty: parsed,
+          lineTotal: item.unitPrice * parsed,
+        };
+      })
     );
   };
 
@@ -389,9 +431,22 @@ export default function PosBilling() {
       0
     );
 
+    const matchedCustomers = [];
+    const seen = new Set();
+    for (const b of data) {
+      const name = String(b.customer_name || '').trim() || 'নাম নেই';
+      const phone = String(b.customer_phone || '').trim();
+      const key = `${name.toLowerCase()}|${phone}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        matchedCustomers.push({ name, phone });
+      }
+    }
+
     return {
       total: Number(oldDueTotal.toFixed(2)),
       billsCount: data.length,
+      customers: matchedCustomers,
     };
   };
 
@@ -435,28 +490,66 @@ export default function PosBilling() {
       return;
     }
 
+    const normalizedCart = cart.map((item) => {
+      const qtyNum = Math.max(1, parseInt(item.qty, 10) || 1);
+      const maxStock = Number(item.part.current_stock || 0);
+      const safeQty = maxStock > 0 ? Math.min(qtyNum, maxStock) : qtyNum;
+      return {
+        ...item,
+        qty: safeQty,
+        lineTotal: Number(item.unitPrice || 0) * safeQty,
+      };
+    });
+
+    const finalTotal = normalizedCart.reduce(
+      (sum, item) => sum + Number(item.lineTotal || 0),
+      0
+    );
+
+    const finalPaid = (() => {
+      if (paymentMethod === 'due') {
+        const val = Number(paidInput);
+        return Number.isFinite(val) && val >= 0
+          ? Math.min(val, finalTotal)
+          : 0;
+      }
+      if (paidInput !== '') {
+        const val = Number(paidInput);
+        if (Number.isFinite(val) && val >= 0) return val;
+      }
+      return finalTotal;
+    })();
+
+    const finalDue = Math.max(0, Number((finalTotal - finalPaid).toFixed(2)));
+    const finalIsDueBill = paymentMethod === 'due' || finalDue > 0;
+
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
-    if (isDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+    if (finalIsDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       setError(
         'ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।'
       );
       return;
     }
 
-    if (!isDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+    if (!finalIsDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       setError('ফোন নম্বর দিলে সঠিক ১০ ডিজিটের নম্বর দিন, নাহলে ফাঁকা রাখুন।');
       return;
     }
 
-    if (isDueBill) {
+    if (finalIsDueBill) {
       const oldDue = await fetchOldDueInfo(cleanName, cleanPhone);
       setCustomerDueAlert(oldDue);
       if (oldDue) {
-        const label = cleanName || cleanPhone;
+        const matchedNames =
+          oldDue.customers
+            ?.map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name))
+            .join(', ') ||
+          cleanName ||
+          cleanPhone;
         const ok = window.confirm(
-          `সতর্কতা: "${label}"-এর আগে থেকেই ₹${oldDue.total} ডিউ আছে (${oldDue.billsCount}টি বিল)। তবুও কি নতুন ডিউ বিল করবেন?`
+          `সতর্কতা: "${matchedNames}"-এর আগে থেকেই ₹${oldDue.total} ডিউ আছে (${oldDue.billsCount}টি বিল)। তবুও কি নতুন ডিউ বিল করবেন?`
         );
         if (!ok) return;
       }
@@ -477,9 +570,9 @@ export default function PosBilling() {
             customer_name: cleanName || null,
             customer_phone: cleanPhone || null,
             payment_method: paymentMethod,
-            total_amount: totalAmount,
-            paid_amount: effectivePaid,
-            due_amount: dueAmount,
+            total_amount: finalTotal,
+            paid_amount: finalPaid,
+            due_amount: finalDue,
             created_by: userId,
           },
         ])
@@ -488,7 +581,7 @@ export default function PosBilling() {
 
       if (billError) throw billError;
 
-      const itemsPayload = cart.map((item) => ({
+      const itemsPayload = normalizedCart.map((item) => ({
         bill_id: billRow.id,
         part_id: item.part.id,
         part_name: item.part.part_name,
@@ -508,7 +601,7 @@ export default function PosBilling() {
 
       if (itemsError) throw itemsError;
 
-      for (const item of cart) {
+      for (const item of normalizedCart) {
         const { error: stockErr } = await supabase.rpc('deduct_part_stock', {
           p_part_id: item.part.id,
           p_qty: item.qty,
@@ -520,15 +613,15 @@ export default function PosBilling() {
       await logActivity('CREATE_BILL', {
         entityType: 'bills',
         entityId: billRow.id,
-        description: `Bill ${billNumber} (${customerType.toUpperCase()}, ${paymentMethod.toUpperCase()}) Total: ₹${totalAmount}, Due: ₹${dueAmount}`,
+        description: `Bill ${billNumber} (${customerType.toUpperCase()}, ${paymentMethod.toUpperCase()}) Total: ₹${finalTotal}, Due: ₹${finalDue}`,
         metadata: {
           bill_number: billNumber,
           customer_name: cleanName || 'Walk-in Customer',
           customer_phone: cleanPhone || '-',
           payment_method: paymentMethod,
-          total_amount: totalAmount,
-          paid_amount: effectivePaid,
-          due_amount: dueAmount,
+          total_amount: finalTotal,
+          paid_amount: finalPaid,
+          due_amount: finalDue,
         },
       });
 
@@ -538,7 +631,7 @@ export default function PosBilling() {
       setPaidInput('');
       setCustomerDueAlert(null);
       setMessage(
-        `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${totalAmount}, বাকি: ₹${dueAmount}) এবং স্টক আপডেট হয়েছে।`
+        `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${finalTotal}, বাকি: ₹${finalDue}) এবং স্টক আপডেট হয়েছে।`
       );
       await loadParts();
     } catch (err) {
@@ -751,7 +844,7 @@ export default function PosBilling() {
                     {item.part.part_name}
                   </p>
                   <p className="text-xs text-slate-500">
-                    ₹{item.unitPrice} × {item.qty} ={' '}
+                    ₹{item.unitPrice} × {item.qty || 0} ={' '}
                     <strong className="text-slate-800">
                       ₹{item.lineTotal}
                     </strong>
@@ -766,9 +859,20 @@ export default function PosBilling() {
                   >
                     <Minus className="h-3.5 w-3.5" />
                   </button>
-                  <span className="w-6 text-center text-xs font-bold">
-                    {item.qty}
-                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    max={Math.max(1, Number(item.part.current_stock || 1))}
+                    value={item.qty}
+                    onChange={(e) => setCartQty(item.part.id, e.target.value)}
+                    onBlur={() => {
+                      if (item.qty === '' || Number(item.qty) < 1) {
+                        setCartQty(item.part.id, '1');
+                      }
+                    }}
+                    className="w-14 rounded border border-slate-300 bg-white px-1 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
                   <button
                     type="button"
                     onClick={() => updateCartQty(item.part.id, 1)}
@@ -871,9 +975,37 @@ export default function PosBilling() {
         )}
 
         {isDueBill && customerDueAlert && (
-          <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
-            সতর্কতা! এই কাস্টমারের আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে (
-            {customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
+          <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+            <p className="font-bold text-rose-800">
+              সতর্কতা!{' '}
+              {customerDueAlert.customers?.length
+                ? customerDueAlert.customers
+                    .map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name))
+                    .join(', ')
+                : 'এই কাস্টমারের'}{' '}
+              — আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে (
+              {customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
+            </p>
+
+            {customerDueAlert.customers?.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {customerDueAlert.customers.map((c, idx) => (
+                  <button
+                    key={`${c.name}-${c.phone}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      if (c.name && c.name !== 'নাম নেই') {
+                        setCustomerName(c.name);
+                      }
+                      if (c.phone) setCustomerPhone(c.phone);
+                    }}
+                    className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                  >
+                    {c.name} {c.phone ? `• ${c.phone}` : ''} বসান
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
