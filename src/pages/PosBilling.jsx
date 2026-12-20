@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
@@ -11,6 +11,7 @@ import {
   ShoppingCart,
   Trash2,
   X,
+  ImagePlus,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 
@@ -32,8 +33,11 @@ export default function PosBilling() {
   const [checkingDue, setCheckingDue] = useState(false);
 
   const [scanning, setScanning] = useState(false);
+  const [startingCamera, setStartingCamera] = useState(false);
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
+  const scanLockRef = useRef(false);
+  const fileInputRef = useRef(null);
   const scannerContainerId = 'pos-qr-scanner';
 
   const loadParts = async () => {
@@ -52,24 +56,35 @@ export default function PosBilling() {
     setLoadingParts(false);
   };
 
-  const stopScanner = async () => {
+  const stopScanner = useCallback(async () => {
     const activeScanner = scannerRef.current;
     scannerRef.current = null;
+    scanLockRef.current = false;
     await stopSafeScanner(activeScanner);
     if (isMountedRef.current) {
       setScanning(false);
+      setStartingCamera(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     loadParts();
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopScanner();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       isMountedRef.current = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       stopSafeScanner(scannerRef.current);
       scannerRef.current = null;
     };
-  }, []);
+  }, [stopScanner]);
 
   const getUnitPrice = (part, type = customerType) => {
     if (type === 'mechanic') {
@@ -92,88 +107,130 @@ export default function PosBilling() {
     );
   }, [customerType]);
 
-  const addToCart = (part) => {
-    setError('');
-    setMessage('');
-    const partLabel = part.part_name || 'Part';
-    const available = Number(part.current_stock || 0);
-    if (available <= 0) {
-      setError(`"${partLabel}"-এর স্টক নেই (0)।`);
-      return;
-    }
-
-    const unitPrice = getUnitPrice(part, customerType);
-
-    setCart((prev) => {
-      const idx = prev.findIndex((x) => x.part.id === part.id);
-      if (idx > -1) {
-        const currentQty = prev[idx].qty;
-        if (currentQty + 1 > available) {
-          setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} পিস আছে।`);
-          return prev;
-        }
-        const nextQty = currentQty + 1;
-        const updated = [...prev];
-        updated[idx] = {
-          ...updated[idx],
-          qty: nextQty,
-          unitPrice,
-          lineTotal: unitPrice * nextQty,
-        };
-        return updated;
+  const addToCart = useCallback(
+    (part) => {
+      setError('');
+      setMessage('');
+      const partLabel = part.part_name || 'Part';
+      const available = Number(part.current_stock || 0);
+      if (available <= 0) {
+        setError(`"${partLabel}"-এর স্টক নেই (0)।`);
+        return;
       }
 
-      return [
-        ...prev,
-        {
-          part,
-          qty: 1,
-          unitPrice,
-          lineTotal: unitPrice,
-        },
-      ];
-    });
-  };
+      const unitPrice = getUnitPrice(part, customerType);
+
+      setCart((prev) => {
+        const idx = prev.findIndex((x) => x.part.id === part.id);
+        if (idx > -1) {
+          const currentQty = prev[idx].qty;
+          if (currentQty + 1 > available) {
+            setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} পিস আছে।`);
+            return prev;
+          }
+          const nextQty = currentQty + 1;
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            qty: nextQty,
+            unitPrice,
+            lineTotal: unitPrice * nextQty,
+          };
+          return updated;
+        }
+
+        return [
+          ...prev,
+          {
+            part,
+            qty: 1,
+            unitPrice,
+            lineTotal: unitPrice,
+          },
+        ];
+      });
+    },
+    [customerType]
+  );
+
+  const handleDecodedCode = useCallback(
+    async (decodedText) => {
+      if (scanLockRef.current) return;
+      const rawCode = (decodedText || '').trim();
+      const code = rawCode.toLowerCase();
+      if (!code) return;
+
+      scanLockRef.current = true;
+      const matched = parts.find(
+        (p) =>
+          (p.barcode || '').toLowerCase() === code ||
+          (p.part_number || '').toLowerCase() === code ||
+          (p.sku || '').toLowerCase() === code
+      );
+
+      if (matched) {
+        addToCart(matched);
+        setMessage(
+          `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
+            matched.part_number || matched.barcode || ''
+          })`
+        );
+      } else {
+        setSearch(rawCode);
+        setMessage(`স্ক্যান হয়েছে: ${rawCode}`);
+      }
+
+      await stopScanner();
+    },
+    [parts, addToCart, stopScanner]
+  );
 
   const startScanner = async () => {
     setError('');
+    setMessage('');
+
+    if (!window.isSecureContext && location.hostname !== 'localhost') {
+      setError('ক্যামেরা চালানোর জন্য HTTPS সংযোগ প্রয়োজন।');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError(
+        'এই ব্রাউজারে লাইভ ক্যামেরা সাপোর্ট নেই। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলুন।'
+      );
+      return;
+    }
+
+    setStartingCamera(true);
     setScanning(true);
 
     await stopSafeScanner(scannerRef.current);
     scannerRef.current = null;
+    scanLockRef.current = false;
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, 160));
     if (!isMountedRef.current) return;
 
     const instance = await startSafeScanner(
       scannerContainerId,
       (decodedText) => {
-        const rawCode = (decodedText || '').trim();
-        const code = rawCode.toLowerCase();
-        if (!code) return;
-
-        const matched = parts.find(
-          (p) =>
-            (p.barcode || '').toLowerCase() === code ||
-            (p.part_number || '').toLowerCase() === code
-        );
-        if (matched) {
-          addToCart(matched);
-          setMessage(
-            `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
-              matched.part_number || matched.barcode || ''
-            })`
-          );
-        } else {
-          setSearch(rawCode);
-          setMessage(`স্ক্যান হয়েছে: ${rawCode}`);
-        }
-        stopScanner();
+        handleDecodedCode(decodedText);
       },
       (friendlyError) => {
         if (!isMountedRef.current) return;
-        setError(friendlyError || 'ক্যামেরা চালু করা যায়নি।');
+        const msg = String(friendlyError || '');
+        if (/permission|notallowed/i.test(msg)) {
+          setError(
+            'ক্যামেরা পারমিশন দেওয়া নেই। ব্রাউজার/ফোনের Settings থেকে Camera Allow করুন।'
+          );
+        } else {
+          setError(
+            msg ||
+              'ক্যামেরা চালু করা যায়নি। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলে স্ক্যান করুন।'
+          );
+        }
         setScanning(false);
+        setStartingCamera(false);
       }
     );
 
@@ -183,8 +240,64 @@ export default function PosBilling() {
     }
 
     scannerRef.current = instance;
+    setStartingCamera(false);
     if (!instance) {
       setScanning(false);
+    }
+  };
+
+  const handlePhotoScan = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setError('');
+    setMessage('');
+
+    try {
+      if ('BarcodeDetector' in window) {
+        const detector = new window.BarcodeDetector({
+          formats: [
+            'qr_code',
+            'code_128',
+            'code_39',
+            'ean_13',
+            'ean_8',
+            'upc_a',
+            'upc_e',
+          ],
+        });
+        const bitmap = await createImageBitmap(file);
+        const barcodes = await detector.detect(bitmap);
+        if (barcodes?.length > 0 && barcodes[0].rawValue) {
+          await handleDecodedCode(barcodes[0].rawValue);
+          return;
+        }
+      }
+
+      // Fallback: html5-qrcode scanFile if available
+      const { Html5Qrcode } = await import('html5-qrcode');
+      const tempId = 'pos-file-scanner-temp';
+      let tempEl = document.getElementById(tempId);
+      if (!tempEl) {
+        tempEl = document.createElement('div');
+        tempEl.id = tempId;
+        tempEl.style.display = 'none';
+        document.body.appendChild(tempEl);
+      }
+      const tempScanner = new Html5Qrcode(tempId, false);
+      try {
+        const decoded = await tempScanner.scanFile(file, true);
+        await handleDecodedCode(decoded);
+      } finally {
+        try {
+          await tempScanner.clear();
+        } catch (_) {}
+      }
+    } catch (_) {
+      setError(
+        'ছবি থেকে বারকোড পড়া যায়নি। পরিষ্কার আলোয় ছবি তুলুন বা সার্চ বক্সে কোড লিখুন।'
+      );
     }
   };
 
@@ -227,7 +340,9 @@ export default function PosBilling() {
   const effectivePaid = (() => {
     if (paymentMethod === 'due') {
       const val = Number(paidInput);
-      return Number.isFinite(val) && val >= 0 ? Math.min(val, totalAmount) : 0;
+      return Number.isFinite(val) && val >= 0
+        ? Math.min(val, totalAmount)
+        : 0;
     }
     if (paidInput !== '') {
       const val = Number(paidInput);
@@ -243,10 +358,11 @@ export default function PosBilling() {
 
   const isDueBill = paymentMethod === 'due' || dueAmount > 0;
 
-  // শুধু ডিউ/বাকি বিলের ক্ষেত্রে পুরনো ডিউ আছে কি না চেক করা
   const fetchOldDueInfo = async (nameValue, phoneValue) => {
     const cleanName = String(nameValue || '').trim();
-    const cleanPhone = String(phoneValue || '').replace(/\D/g, '').slice(0, 10);
+    const cleanPhone = String(phoneValue || '')
+      .replace(/\D/g, '')
+      .slice(0, 10);
 
     if (!cleanPhone && cleanName.length < 2) {
       return null;
@@ -495,23 +611,43 @@ export default function PosBilling() {
           </div>
         </div>
 
-        <div className="mb-3 flex gap-2">
+        <div className="mb-3 flex flex-wrap gap-2">
           <input
             type="text"
             placeholder="পার্টসের নাম, নম্বর বা বারকোড খুঁজুন..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+            className="min-w-[180px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
           />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handlePhotoScan}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
+            title="ছবি তুলে বারকোড স্ক্যান করুন"
+          >
+            <ImagePlus className="h-4 w-4 text-emerald-600" />
+            ছবি
+          </button>
 
           {!scanning ? (
             <button
               type="button"
+              disabled={startingCamera}
               onClick={startScanner}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
             >
               <Camera className="h-4 w-4 text-blue-600" />
-              স্ক্যান
+              {startingCamera ? 'খুলছে...' : 'স্ক্যান'}
             </button>
           ) : (
             <button
@@ -527,7 +663,12 @@ export default function PosBilling() {
 
         {scanning && (
           <div className="mb-3 overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
-            <div id={scannerContainerId} className="w-full" />
+            {startingCamera && (
+              <p className="py-2 text-center text-xs text-slate-300">
+                ক্যামেরা চালু হচ্ছে...
+              </p>
+            )}
+            <div id={scannerContainerId} className="min-h-[220px] w-full" />
           </div>
         )}
 
@@ -651,7 +792,8 @@ export default function PosBilling() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ক্রেতা বা মিস্ত্রির নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
+              ক্রেতা বা মিস্ত্রির নাম{' '}
+              {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
             </label>
             <input
               type="text"
