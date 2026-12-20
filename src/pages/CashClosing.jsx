@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Users,
   Store,
+  RotateCcw,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
 
@@ -28,6 +29,9 @@ export default function CashClosing() {
   const isPrivilegedViewer =
     isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
 
+  const currentUserName =
+    profile?.full_name || profile?.name || profile?.email || 'User';
+
   const [closeDate, setCloseDate] = useState(todayIsoLocal());
   const [dateColName, setDateColName] = useState('close_date');
   const [drawerMode, setDrawerMode] = useState('separate'); // 'separate' | 'shared'
@@ -38,6 +42,7 @@ export default function CashClosing() {
   const [closingRow, setClosingRow] = useState(null);
 
   const [finalCashInput, setFinalCashInput] = useState('');
+  const [isEditingFinal, setIsEditingFinal] = useState(false);
   const [upiTotal, setUpiTotal] = useState(0);
   const [dueTotal, setDueTotal] = useState(0);
   const [cashBillsTotal, setCashBillsTotal] = useState(0);
@@ -56,8 +61,6 @@ export default function CashClosing() {
         (closingRow.closing_cash !== null &&
           closingRow.closing_cash !== undefined))
   );
-
-  const targetAccountId = closingRow?.user_id || profile?.id;
 
   const expectedCash = useMemo(() => {
     const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
@@ -115,7 +118,6 @@ export default function CashClosing() {
       setClosingRow(current);
 
       const accountForBills = current?.user_id || profile.id;
-
       const fromIso = `${closeDate}T00:00:00`;
       const toIso = `${closeDate}T23:59:59.999`;
 
@@ -125,7 +127,6 @@ export default function CashClosing() {
         .gte('created_at', fromIso)
         .lte('created_at', toIso);
 
-      // Separate drawer mode-এ যে অ্যাকাউন্টের ক্যাশ জমা হচ্ছে, তার বিলই গণনা হবে
       if (activeMode === 'separate' && accountForBills) {
         billsQuery = billsQuery.eq('created_by', accountForBills);
       }
@@ -136,7 +137,6 @@ export default function CashClosing() {
       let cashSum = 0;
       let upiSum = 0;
       let dueSum = 0;
-
       for (const b of billsData || []) {
         const method = String(b.payment_method || '').toLowerCase();
         const paid = Number(b.paid_amount || 0);
@@ -159,13 +159,16 @@ export default function CashClosing() {
           current.closing_cash !== undefined
         ) {
           setFinalCashInput(String(current.closing_cash));
+          setIsEditingFinal(false);
         } else {
           setFinalCashInput('');
+          setIsEditingFinal(true);
         }
       } else {
         setOpeningCashInput('');
         setOpeningLocked(false);
         setFinalCashInput('');
+        setIsEditingFinal(true);
       }
     } catch (err) {
       setError(err?.message || 'ক্যাশ তথ্য লোড করা যায়নি।');
@@ -189,10 +192,7 @@ export default function CashClosing() {
       const { error: upErr } = await supabase
         .from('shop_shifts')
         .upsert(
-          {
-            shift_date: closeDate,
-            drawer_mode: nextMode,
-          },
+          { shift_date: closeDate, drawer_mode: nextMode },
           { onConflict: 'shift_date' }
         );
       if (upErr) throw upErr;
@@ -227,6 +227,7 @@ export default function CashClosing() {
       const payload = {
         [dateColName]: closeDate,
         user_id: profile?.id,
+        user_name: currentUserName,
         opening_cash: amt,
         opening_locked: true,
         drawer_mode: drawerMode,
@@ -268,6 +269,7 @@ export default function CashClosing() {
 
     try {
       const accountId = closingRow?.user_id || profile?.id;
+      const accountName = closingRow?.user_name || currentUserName;
       const fromIso = `${closeDate}T00:00:00`;
       const toIso = `${closeDate}T23:59:59.999`;
 
@@ -298,11 +300,13 @@ export default function CashClosing() {
 
       const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
       const computedExpected = Number((openAmt + cashSum).toFixed(2));
+      const wasAlreadySubmitted = isSubmitted;
 
       // NOTE: cash_difference is a generated column in DB; do NOT send it
       const payload = {
         [dateColName]: closeDate,
         user_id: accountId,
+        user_name: accountName,
         opening_cash: openAmt,
         closing_cash: counted,
         expected_cash: computedExpected,
@@ -328,12 +332,16 @@ export default function CashClosing() {
 
       await recordActivityLog({
         userId: profile?.id,
-        userName: profile?.full_name,
+        userName: currentUserName,
         userRole: profile?.role,
-        actionType: 'CASH_CLOSING',
+        actionType: wasAlreadySubmitted
+          ? 'CASH_CLOSING_RESUBMIT'
+          : 'CASH_CLOSING',
         entityType: 'cash_closings',
         entityId: closingRow?.id || closeDate,
-        description: `Cash closing submitted for ${closeDate} (${drawerMode})`,
+        description: `${
+          wasAlreadySubmitted ? 'Resubmitted' : 'Submitted'
+        } cash closing for ${closeDate} (${drawerMode})`,
         metadata: {
           drawer_mode: drawerMode,
           account_user_id: accountId,
@@ -346,7 +354,12 @@ export default function CashClosing() {
       setCashBillsTotal(Number(cashSum.toFixed(2)));
       setUpiTotal(Number(upiSum.toFixed(2)));
       setDueTotal(Number(dueSum.toFixed(2)));
-      setMessage('ফাইনাল ক্যাশ সংরক্ষিত হয়েছে। ধন্যবাদ।');
+      setIsEditingFinal(false);
+      setMessage(
+        wasAlreadySubmitted
+          ? 'নতুন ফাইনাল ক্যাশ আপডেট হয়েছে। ধন্যবাদ।'
+          : 'ফাইনাল ক্যাশ সংরক্ষিত হয়েছে। ধন্যবাদ।'
+      );
       await loadCashData();
     } catch (err) {
       setError(err?.message || 'ফাইনাল ক্যাশ সেভ করা যায়নি।');
@@ -489,9 +502,20 @@ export default function CashClosing() {
           </div>
 
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              ২. দিনের শেষে Final Cash আপলোড
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                ২. দিনের শেষে Final Cash আপলোড
+              </h3>
+              {isSubmitted && !isEditingFinal && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingFinal(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> পুনরায় জমা দিন
+                </button>
+              )}
+            </div>
 
             {isSubmitted ? (
               <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
@@ -517,24 +541,30 @@ export default function CashClosing() {
               </p>
             )}
 
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min="0"
-                value={finalCashInput}
-                onChange={(e) => setFinalCashInput(e.target.value)}
-                placeholder="ড্রয়ারে হাতে গোনা ফাইনাল ক্যাশ (₹)"
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-              <button
-                type="button"
-                disabled={savingClosing}
-                onClick={handleSaveFinalCash}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {savingClosing ? 'সেভ...' : 'জমা দিন'}
-              </button>
-            </div>
+            {isEditingFinal && (
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  value={finalCashInput}
+                  onChange={(e) => setFinalCashInput(e.target.value)}
+                  placeholder="ড্রয়ারে হাতে গোনা ফাইনাল ক্যাশ (₹)"
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={savingClosing}
+                  onClick={handleSaveFinalCash}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingClosing
+                    ? 'সেভ...'
+                    : isSubmitted
+                    ? 'আপডেট করুন'
+                    : 'জমা দিন'}
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}
