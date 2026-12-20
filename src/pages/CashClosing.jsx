@@ -3,308 +3,351 @@ import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import {
   Wallet,
-  CheckCircle2,
-  AlertTriangle,
   Lock,
-  ShieldCheck,
-  EyeOff,
+  CheckCircle2,
+  RefreshCw,
+  Users,
+  Store,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
 
-function toIsoDateLocal(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function todayIsoLocal() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 export default function CashClosing() {
   const { profile, isOwner } = useAuth();
+  const rawRole = String(profile?.role || '').toLowerCase();
 
-  const [closingDate, setClosingDate] = useState(() => toIsoDateLocal(new Date()));
-  const [myRecord, setMyRecord] = useState(null);
+  // Strictly Owner-only for Drawer Mode toggle (super_admin & staff do NOT get this button)
+  const isStrictOwner = rawRole === 'owner' || Boolean(isOwner);
+  const isPrivilegedViewer =
+    isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
 
-  const [openingInput, setOpeningInput] = useState('');
-  const [physicalCash, setPhysicalCash] = useState('');
-  const [notes, setNotes] = useState('');
+  const [closeDate, setCloseDate] = useState(todayIsoLocal());
+  const [drawerMode, setDrawerMode] = useState('separate'); // 'separate' | 'shared'
+  const [modeSaving, setModeSaving] = useState(false);
 
-  const [summary, setSummary] = useState({
-    cashSales: 0,
-    upiSales: 0,
-    dueAdded: 0,
-    billsCount: 0,
-  });
+  const [openingCashInput, setOpeningCashInput] = useState('');
+  const [openingLocked, setOpeningLocked] = useState(false);
+  const [closingRow, setClosingRow] = useState(null);
 
-  const [closings, setClosings] = useState([]);
+  const [finalCashInput, setFinalCashInput] = useState('');
+  const [upiTotal, setUpiTotal] = useState(0);
+  const [dueTotal, setDueTotal] = useState(0);
+  const [cashBillsTotal, setCashBillsTotal] = useState(0);
+
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [savingOpening, setSavingOpening] = useState(false);
+  const [savingClosing, setSavingClosing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const isPrivileged = useMemo(() => {
-    const role = String(profile?.role || '').toLowerCase();
-    return Boolean(isOwner) || ['owner', 'super_admin', 'admin'].includes(role);
-  }, [isOwner, profile?.role]);
+  const isSubmitted = Boolean(
+    closingRow &&
+      (closingRow.status === 'submitted' ||
+        closingRow.status === 'closed' ||
+        closingRow.closed_at ||
+        closingRow.closing_cash !== null && closingRow.closing_cash !== undefined)
+  );
 
-  const loadData = useCallback(async () => {
+  const expectedCash = useMemo(() => {
+    const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
+    return Number((openAmt + Number(cashBillsTotal || 0)).toFixed(2));
+  }, [openingCashInput, closingRow?.opening_cash, cashBillsTotal]);
+
+  const loadCashData = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
     setError('');
 
     try {
-      const fromTs = `${closingDate}T00:00:00`;
-      const toTs = `${closingDate}T23:59:59.999`;
-
-      const { data: salesData, error: salesErr } = await supabase
-        .from('bills')
-        .select('payment_method, paid_amount, due_amount, created_by')
-        .eq('created_by', profile.id)
-        .gte('created_at', fromTs)
-        .lte('created_at', toTs);
-
-      if (salesErr) throw salesErr;
-
-      const nextSummary = (salesData || []).reduce(
-        (acc, b) => {
-          const method = String(b.payment_method || '').toLowerCase();
-          const paid = Number(b.paid_amount || 0);
-          const due = Number(b.due_amount || 0);
-          if (method === 'cash') acc.cashSales += paid;
-          if (method === 'upi') acc.upiSales += paid;
-          acc.dueAdded += due;
-          acc.billsCount += 1;
-          return acc;
-        },
-        { cashSales: 0, upiSales: 0, dueAdded: 0, billsCount: 0 }
-      );
-      setSummary(nextSummary);
-
-      const { data: mine, error: mineErr } = await supabase
-        .from('cash_closings')
-        .select('*')
-        .eq('closing_date', closingDate)
-        .eq('user_id', profile.id)
+      // 1. Drawer mode for the date (fallback to 'separate' if column/table not yet present)
+      const { data: shiftRow } = await supabase
+        .from('shop_shifts')
+        .select('id, shift_date, drawer_mode')
+        .eq('shift_date', closeDate)
         .maybeSingle();
 
-      if (mineErr) throw mineErr;
-      setMyRecord(mine || null);
+      const activeMode =
+        shiftRow?.drawer_mode === 'shared' ? 'shared' : 'separate';
+      setDrawerMode(activeMode);
 
-      if (mine) {
-        setOpeningInput(String(mine.opening_cash ?? ''));
-        const prevClosing = mine.closing_cash ?? mine.physical_cash_entered;
-        setPhysicalCash(prevClosing != null ? String(prevClosing) : '');
-        setNotes(mine.notes || '');
-      } else {
-        setOpeningInput('');
-        setPhysicalCash('');
-        setNotes('');
+      // 2. Bills for the selected date
+      const fromIso = `${closeDate}T00:00:00`;
+      const toIso = `${closeDate}T23:59:59.999`;
+
+      let billsQuery = supabase
+        .from('bills')
+        .select('payment_method, paid_amount, due_amount, created_by')
+        .gte('created_at', fromIso)
+        .lte('created_at', toIso);
+
+      if (activeMode === 'separate' && !isPrivilegedViewer) {
+        billsQuery = billsQuery.eq('created_by', profile.id);
       }
 
-      const { data: closingRows, error: closingErr } = await supabase
+      const { data: billsData, error: billsErr } = await billsQuery;
+      if (billsErr) throw billsErr;
+
+      let cashSum = 0;
+      let upiSum = 0;
+      let dueSum = 0;
+
+      for (const b of billsData || []) {
+        const method = String(b.payment_method || '').toLowerCase();
+        const paid = Number(b.paid_amount || 0);
+        const due = Number(b.due_amount || 0);
+        if (method === 'cash') cashSum += paid;
+        if (method === 'upi') upiSum += paid;
+        dueSum += due;
+      }
+
+      setCashBillsTotal(Number(cashSum.toFixed(2)));
+      setUpiTotal(Number(upiSum.toFixed(2)));
+      setDueTotal(Number(dueSum.toFixed(2)));
+
+      // 3. Cash closing row
+      let closingQuery = supabase
         .from('cash_closings')
         .select('*')
-        .order('closing_date', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(30);
+        .eq('close_date', closeDate);
 
-      if (closingErr) throw closingErr;
-      setClosings(closingRows || []);
+      if (activeMode === 'separate' && !isPrivilegedViewer) {
+        closingQuery = closingQuery.eq('user_id', profile.id);
+      }
+
+      const { data: closingRows, error: closeErr } = await closingQuery
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (closeErr) throw closeErr;
+
+      const current = closingRows?.[0] || null;
+      setClosingRow(current);
+
+      if (current) {
+        const openVal = Number(current.opening_cash ?? 0);
+        setOpeningCashInput(String(openVal));
+        setOpeningLocked(openVal > 0 || Boolean(current.opening_locked));
+        if (
+          current.closing_cash !== null &&
+          current.closing_cash !== undefined
+        ) {
+          setFinalCashInput(String(current.closing_cash));
+        } else {
+          setFinalCashInput('');
+        }
+      } else {
+        setOpeningCashInput('');
+        setOpeningLocked(false);
+        setFinalCashInput('');
+      }
     } catch (err) {
-      setError(err?.message || 'ক্যাশ ডেটা লোড করা যায়নি।');
+      setError(err?.message || 'ক্যাশ তথ্য লোড করা যায়নি।');
     } finally {
       setLoading(false);
     }
-  }, [closingDate, profile?.id]);
+  }, [profile?.id, closeDate, isPrivilegedViewer]);
 
   useEffect(() => {
-    if (profile?.id) loadData();
-  }, [profile?.id, loadData]);
+    loadCashData();
+  }, [loadCashData]);
 
-  const openingLocked = Boolean(myRecord?.opening_locked);
-  const isClosed = myRecord?.status === 'closed';
-
-  const openingCashNum = openingLocked
-    ? Number(myRecord?.opening_cash || 0)
-    : Number(openingInput || 0);
-
-  const expectedCash = Number(
-    (openingCashNum + summary.cashSales).toFixed(2)
-  );
-
-  const handleLockOpening = async (e) => {
-    e.preventDefault();
-    if (openingLocked) return;
-
-    const val = Number(openingInput);
-    if (openingInput === '' || !Number.isFinite(val) || val < 0) {
-      setError('সঠিক Opening Drawer Cash লিখুন।');
-      return;
-    }
-
-    const ok = window.confirm(
-      `Opening Cash ₹${val} লক করবেন? একবার লক হয়ে গেলে আর পরিবর্তন করা যাবে না।`
-    );
-    if (!ok) return;
-
-    setSubmitting(true);
+  const handleToggleDrawerMode = async () => {
+    if (!isStrictOwner || openingLocked || modeSaving) return;
+    const nextMode = drawerMode === 'separate' ? 'shared' : 'separate';
+    setModeSaving(true);
     setError('');
     setMessage('');
 
-    const staffLabel = profile?.full_name || profile?.email || 'Staff';
-    const nextExpected = Number((val + summary.cashSales).toFixed(2));
+    try {
+      const { error: upErr } = await supabase
+        .from('shop_shifts')
+        .upsert(
+          {
+            shift_date: closeDate,
+            drawer_mode: nextMode,
+          },
+          { onConflict: 'shift_date' }
+        );
+      if (upErr) throw upErr;
+
+      setDrawerMode(nextMode);
+      setMessage(
+        nextMode === 'shared'
+          ? 'আজকের ড্রয়ার মোড: একই ড্রয়ার (Shared)।'
+          : 'আজকের ড্রয়ার মোড: আলাদা ড্রয়ার (Staff-wise)।'
+      );
+      await loadCashData();
+    } catch (err) {
+      setError(err?.message || 'ড্রয়ার মোড পরিবর্তন করা যায়নি।');
+    } finally {
+      setModeSaving(false);
+    }
+  };
+
+  const handleSaveOpeningCash = async () => {
+    if (openingLocked) return;
+    const amt = Number(openingCashInput);
+    if (!Number.isFinite(amt) || amt < 0) {
+      setError('সঠিক Opening Cash লিখুন।');
+      return;
+    }
+
+    setSavingOpening(true);
+    setError('');
+    setMessage('');
 
     try {
       const payload = {
-        closing_date: closingDate,
-        user_id: profile.id,
-        user_name: staffLabel,
-        staff_name: staffLabel,
-        opening_cash: val,
+        close_date: closeDate,
+        user_id: profile?.id,
+        opening_cash: amt,
         opening_locked: true,
-        opening_locked_at: new Date().toISOString(),
-        system_cash_sales: summary.cashSales,
-        system_upi_sales: summary.upiSales,
-        system_due_added: summary.dueAdded,
-        system_expected_cash: nextExpected,
-        expected_cash: nextExpected,
-        notes: notes.trim() || null,
-        status: 'open',
+        drawer_mode: drawerMode,
       };
 
-      const { error: upsertErr } = await supabase
-        .from('cash_closings')
-        .upsert(payload, { onConflict: 'closing_date,user_id' });
+      if (closingRow?.id) {
+        const { error: updErr } = await supabase
+          .from('cash_closings')
+          .update(payload)
+          .eq('id', closingRow.id);
+        if (updErr) throw updErr;
+      } else {
+        const { error: insErr } = await supabase
+          .from('cash_closings')
+          .insert([payload]);
+        if (insErr) throw insErr;
+      }
 
-      if (upsertErr) throw upsertErr;
-
-      await recordActivityLog({
-        userId: profile.id,
-        userName: staffLabel,
-        userRole: profile.role,
-        actionType: 'LOCK_OPENING_DRAWER',
-        entityType: 'cash_closings',
-        description: `Opening cash ₹${val} locked for ${closingDate}`,
-        metadata: { closing_date: closingDate, opening_cash: val },
-      });
-
-      setMessage(`Opening Cash ₹${val} লক হয়ে গেছে।`);
-      await loadData();
+      setOpeningLocked(true);
+      setMessage('Opening Cash সংরক্ষিত হয়েছে।');
+      await loadCashData();
     } catch (err) {
-      setError(err?.message || 'Opening Cash লক করা যায়নি।');
+      setError(err?.message || 'Opening Cash সেভ করা যায়নি।');
     } finally {
-      setSubmitting(false);
+      setSavingOpening(false);
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!openingLocked) {
-      setError('আগে দোকান খোলার সময় Opening Cash লক করুন।');
-      return;
-    }
-    if (physicalCash === '') {
-      setError('ড্রয়ারে থাকা আসল ক্যাশ টাকা লিখুন।');
+  const handleSaveFinalCash = async () => {
+    const counted = Number(finalCashInput);
+    if (finalCashInput === '' || !Number.isFinite(counted) || counted < 0) {
+      setError('ড্রয়ারে গোনা ক্যাশের পরিমাণ লিখুন।');
       return;
     }
 
-    const entered = Number(physicalCash);
-    if (!Number.isFinite(entered) || entered < 0) {
-      setError('সঠিক ফাইনাল ক্যাশ লিখুন।');
-      return;
-    }
-
-    const diff = Number((entered - expectedCash).toFixed(2));
-    const ok = window.confirm(
-      `Final Cash ₹${entered} আপলোড করবেন? সাবমিট করার পর হিসাব লক হয়ে যাবে।`
-    );
-    if (!ok) return;
-
-    setSubmitting(true);
+    setSavingClosing(true);
     setError('');
     setMessage('');
 
-    const staffLabel = profile?.full_name || profile?.email || 'Staff';
-
     try {
-      const updatePayload = {
-        user_name: staffLabel,
-        staff_name: staffLabel,
-        system_cash_sales: summary.cashSales,
-        system_upi_sales: summary.upiSales,
-        system_due_added: summary.dueAdded,
-        system_expected_cash: expectedCash,
+      const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
+      // NOTE: cash_difference is a generated column in DB; do NOT send it in update/insert
+      const payload = {
+        close_date: closeDate,
+        user_id: closingRow?.user_id || profile?.id,
+        opening_cash: openAmt,
+        closing_cash: counted,
         expected_cash: expectedCash,
-        physical_cash_entered: entered,
-        closing_cash: entered,
-        cash_difference: diff,
-        difference: diff,
-        notes: notes.trim() || null,
-        status: 'closed',
+        upi_total: upiTotal,
+        due_total: dueTotal,
+        drawer_mode: drawerMode,
+        status: 'submitted',
         closed_at: new Date().toISOString(),
       };
 
-      const { error: updErr } = await supabase
-        .from('cash_closings')
-        .update(updatePayload)
-        .eq('id', myRecord.id);
-
-      if (updErr) throw updErr;
+      if (closingRow?.id) {
+        const { error: updErr } = await supabase
+          .from('cash_closings')
+          .update(payload)
+          .eq('id', closingRow.id);
+        if (updErr) throw updErr;
+      } else {
+        const { error: insErr } = await supabase
+          .from('cash_closings')
+          .insert([payload]);
+        if (insErr) throw insErr;
+      }
 
       await recordActivityLog({
-        userId: profile.id,
-        userName: staffLabel,
-        userRole: profile.role,
+        userId: profile?.id,
+        userName: profile?.full_name,
+        userRole: profile?.role,
         actionType: 'CASH_CLOSING',
         entityType: 'cash_closings',
-        entityId: myRecord.id,
-        description: `Blind cash closing submitted for ${closingDate}. Opening: ₹${openingCashNum}, Cash: ₹${summary.cashSales}, Due: ₹${summary.dueAdded}, Expected: ₹${expectedCash}, Entered: ₹${entered}, Diff: ₹${diff}`,
+        entityId: closingRow?.id || closeDate,
+        description: `Cash closing submitted for ${closeDate} (${drawerMode})`,
         metadata: {
-          closing_date: closingDate,
-          opening_cash: openingCashNum,
-          cash_sales: summary.cashSales,
-          due_added: summary.dueAdded,
-          expected: expectedCash,
-          entered,
-          diff,
+          drawer_mode: drawerMode,
+          opening_cash: openAmt,
+          closing_cash: counted,
+          expected_cash: expectedCash,
         },
       });
 
-      setMessage('আজকের ফাইনাল ক্যাশ ক্লোজিং সেভ ও লক হয়েছে।');
-      await loadData();
+      setMessage('ফাইনাল ক্যাশ সংরক্ষিত হয়েছে। ধন্যবাদ।');
+      await loadCashData();
     } catch (err) {
-      setError(err?.message || 'ক্যাশ ক্লোজিং সেভ করতে সমস্যা হয়েছে।');
+      setError(err?.message || 'ফাইনাল ক্যাশ সেভ করা যায়নি।');
     } finally {
-      setSubmitting(false);
+      setSavingClosing(false);
     }
   };
 
-  const savedGot = myRecord?.closing_cash ?? myRecord?.physical_cash_entered;
-  const savedExpected = Number(
-    myRecord?.expected_cash ?? myRecord?.system_expected_cash ?? expectedCash
-  );
-  const savedDiff = Number(
-    myRecord?.difference ??
-      myRecord?.cash_difference ??
-      (savedGot != null ? Number(savedGot) - savedExpected : 0)
-  );
+  const diffAfterSubmit = useMemo(() => {
+    if (!isSubmitted) return 0;
+    const counted = Number(closingRow?.closing_cash ?? finalCashInput ?? 0);
+    return Number((counted - expectedCash).toFixed(2));
+  }, [isSubmitted, closingRow?.closing_cash, finalCashInput, expectedCash]);
 
   return (
     <div className="space-y-4 pb-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs">
-        <div className="flex items-center gap-1.5 font-semibold text-slate-700">
-          <ShieldCheck className="h-4 w-4 text-blue-600" />
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
+          <Users className="h-4 w-4 text-blue-600" />
           <span>
-            {isPrivileged
-              ? 'Owner / Super Admin: সবার ড্রয়ার দেখা যাচ্ছে'
-              : 'Staff: শুধু নিজের ড্রয়ার দেখা যাচ্ছে'}
+            {drawerMode === 'shared'
+              ? 'ড্রয়ার মোড: একই ড্রয়ার (Shared)'
+              : 'ড্রয়ার মোড: আলাদা ড্রয়ার (Staff-wise)'}
           </span>
         </div>
-        <input
-          type="date"
-          value={closingDate}
-          onChange={(e) => setClosingDate(e.target.value)}
-          className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
-        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isStrictOwner && !openingLocked && (
+            <button
+              type="button"
+              disabled={modeSaving}
+              onClick={handleToggleDrawerMode}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-900 hover:bg-blue-100 disabled:opacity-50"
+            >
+              <Store className="h-3.5 w-3.5" />
+              {drawerMode === 'separate'
+                ? 'আজ একই ড্রয়ার করুন'
+                : 'আজ আলাদা ড্রয়ার করুন'}
+            </button>
+          )}
+
+          <input
+            type="date"
+            value={closeDate}
+            onChange={(e) => setCloseDate(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+          />
+
+          <button
+            type="button"
+            onClick={loadCashData}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> রিফ্রেশ
+          </button>
+        </div>
       </div>
 
       {message && (
@@ -318,250 +361,127 @@ export default function CashClosing() {
         </div>
       )}
 
-      {/* Blind Summary Cards (Expected Cash লুকানো যতক্ষণ না Final Closing সাবমিট হয়) */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
-          <p className="text-[11px] text-slate-500">Opening Cash</p>
-          <p className="text-base font-extrabold text-slate-900">
-            ₹{openingCashNum}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
-          <p className="text-[11px] text-slate-500">আমার Cash Bills</p>
-          <p className="text-base font-extrabold text-blue-700">
-            ₹{summary.cashSales}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
-          <p className="text-[11px] text-slate-500">আমার Due (বাকি)</p>
-          <p className="text-base font-extrabold text-rose-600">
-            ₹{summary.dueAdded}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
-          <p className="text-[11px] text-slate-500">Expected Cash</p>
-          {isClosed || isPrivileged ? (
-            <p className="text-base font-extrabold text-emerald-700">
-              ₹{isClosed ? savedExpected : expectedCash}
-            </p>
-          ) : (
-            <p className="inline-flex items-center gap-1 text-xs font-bold text-slate-400">
-              <EyeOff className="h-3.5 w-3.5" /> ক্লোজিংয়ের পর
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Step 1: Opening Cash Lock */}
-      <form
-        onSubmit={handleLockOpening}
-        className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card"
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Wallet className="h-5 w-5 text-blue-600" />
-            <h2 className="text-base font-bold text-slate-900">
-              ১. দোকান খোলার Opening Cash
-            </h2>
+      {loading ? (
+        <p className="py-6 text-center text-sm text-slate-500">
+          ক্যাশ তথ্য লোড হচ্ছে...
+        </p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-xs text-slate-500">Opening Cash</p>
+              <p className="text-base font-extrabold text-slate-900">
+                ₹{Number(openingCashInput || 0).toFixed(0)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-xs text-slate-500">Cash Bills</p>
+              <p className="text-base font-extrabold text-blue-700">
+                ₹{cashBillsTotal.toFixed(0)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-xs text-slate-500">Due (বাকি)</p>
+              <p className="text-base font-extrabold text-rose-600">
+                ₹{dueTotal.toFixed(0)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-xs text-slate-500">Expected Cash</p>
+              <p className="text-base font-extrabold text-slate-900">
+                {isSubmitted ? `₹${expectedCash.toFixed(0)}` : 'গণনার পর দেখাবে'}
+              </p>
+            </div>
           </div>
-          {openingLocked && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
-              <Lock className="h-3.5 w-3.5" /> Locked
-            </span>
-          )}
-        </div>
 
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          required
-          disabled={openingLocked || submitting}
-          placeholder="যেমন: 1000"
-          value={openingInput}
-          onChange={(e) => setOpeningInput(e.target.value)}
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 focus:border-blue-600 focus:outline-none"
-        />
-
-        {!openingLocked && (
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-lg bg-amber-600 py-2.5 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
-          >
-            {submitting ? 'লক হচ্ছে...' : 'Opening Cash লক করুন'}
-          </button>
-        )}
-      </form>
-
-      {/* Step 2: Final Cash Closing */}
-      <form
-        onSubmit={handleSubmit}
-        className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card"
-      >
-        <h2 className="text-base font-bold text-slate-900">
-          ২. দিনের শেষে Final Cash আপলোড
-        </h2>
-
-        <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-          {isClosed || isPrivileged ? (
-            <>
-              হিসাব: Opening <strong>₹{openingCashNum}</strong> + Cash Bills{' '}
-              <strong>₹{summary.cashSales}</strong> = Expected{' '}
-              <strong className="text-sm text-slate-900">
-                ₹{isClosed ? savedExpected : expectedCash}
-              </strong>{' '}
-              • UPI: <strong>₹{summary.upiSales}</strong> • Due:{' '}
-              <strong className="text-rose-700">₹{summary.dueAdded}</strong>
-            </>
-          ) : (
-            <>
-              Blind Audit চালু: আগে ড্রয়ারের আসল ক্যাশ গুনে বসান। UPI:{' '}
-              <strong>₹{summary.upiSales}</strong> • Due:{' '}
-              <strong className="text-rose-700">₹{summary.dueAdded}</strong>
-            </>
-          )}
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-700">
-            ড্রয়ারে হাতে গোনা ফাইনাল ক্যাশ (₹)
-          </label>
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            required
-            disabled={!openingLocked || (isClosed && !isPrivileged) || submitting}
-            placeholder="যেমন: 4500"
-            value={physicalCash}
-            onChange={(e) => setPhysicalCash(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 focus:border-blue-600 focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-700">
-            নোট (ঐচ্ছিক)
-          </label>
-          <input
-            type="text"
-            disabled={isClosed && !isPrivileged}
-            placeholder="যেমন: খুচরো বা খরচের বিবরণ"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 focus:border-blue-600 focus:outline-none"
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={!openingLocked || (isClosed && !isPrivileged) || submitting}
-          className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {isClosed
-            ? 'ফাইনাল ক্যাশ জমা দেওয়া আছে'
-            : submitting
-            ? 'সেভ হচ্ছে...'
-            : 'ক্যাশ জমা নিশ্চিত করুন'}
-        </button>
-
-        {isClosed && savedGot != null && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-            <p className="font-semibold text-slate-800">
-              Expected: ₹{savedExpected} | Got: ₹{savedGot}
-            </p>
-            <p
-              className={`mt-0.5 inline-flex items-center gap-1 font-bold ${
-                savedDiff === 0 ? 'text-emerald-700' : 'text-rose-700'
-              }`}
-            >
-              {savedDiff === 0 ? (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              ) : (
-                <AlertTriangle className="h-3.5 w-3.5" />
+          {/* 1. Opening Cash */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                <Wallet className="h-4 w-4 text-blue-600" />
+                ১. দোকান খোলার Opening Cash
+              </h3>
+              {openingLocked && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
+                  <Lock className="h-3 w-3" /> Locked
+                </span>
               )}
-              Diff: ₹{savedDiff}
-            </p>
-          </div>
-        )}
-      </form>
+            </div>
 
-      {/* History */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card">
-        <h3 className="mb-3 text-sm font-bold text-slate-900">
-          {isPrivileged ? 'সবার ক্যাশ ক্লোজিং ইতিহাস' : 'আপনার আগের ক্লোজিং'}
-        </h3>
-        {loading ? (
-          <p className="text-sm text-slate-500">লোড হচ্ছে...</p>
-        ) : closings.length === 0 ? (
-          <p className="text-sm text-slate-500">
-            এখনো কোনো ক্লোজিং রেকর্ড নেই।
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {closings.map((row) => {
-              const opening = Number(row.opening_cash || 0);
-              const cashSales = Number(row.system_cash_sales || 0);
-              const dueAdded = Number(row.system_due_added || 0);
-              const expected = Number(
-                row.expected_cash ?? row.system_expected_cash ?? opening + cashSales
-              );
-              const got = row.closing_cash ?? row.physical_cash_entered;
-              const diff = Number(
-                row.difference ??
-                  row.cash_difference ??
-                  (got != null ? Number(got) - expected : 0)
-              );
-              const staffName = row.staff_name || row.user_name || 'Staff';
-              const rowClosed = row.status === 'closed' || got != null;
-
-              return (
-                <div
-                  key={row.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5 text-xs"
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="0"
+                disabled={openingLocked}
+                value={openingCashInput}
+                onChange={(e) => setOpeningCashInput(e.target.value)}
+                placeholder="Opening Cash (₹)"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+              />
+              {!openingLocked && (
+                <button
+                  type="button"
+                  disabled={savingOpening}
+                  onClick={handleSaveOpeningCash}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  <div>
-                    <p className="font-bold text-slate-900">{staffName}</p>
-                    <p className="text-slate-500">
-                      {row.closing_date || '-'} • Opening ₹{opening} • Due ₹
-                      {dueAdded}
-                      {(isPrivileged || rowClosed) && ` • Cash ₹${cashSales}`}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    {isPrivileged || rowClosed ? (
-                      <>
-                        <p className="font-semibold text-slate-800">
-                          Expected: ₹{expected} | Got: ₹{got ?? '-'}
-                        </p>
-                        {got != null && (
-                          <p
-                            className={`inline-flex items-center gap-1 font-bold ${
-                              diff === 0 ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
-                          >
-                            {diff === 0 ? (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            ) : (
-                              <AlertTriangle className="h-3.5 w-3.5" />
-                            )}
-                            Diff: ₹{diff}
-                          </p>
-                        )}
-                      </>
-                    ) : (
-                      <p className="font-semibold text-amber-700">
-                        Opening Locked (Pending Close)
-                      </p>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                  {savingOpening ? 'সেভ...' : 'Opening সেভ'}
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+
+          {/* 2. Blind Final Cash Count */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              ২. দিনের শেষে Final Cash আপলোড
+            </h3>
+
+            {isSubmitted ? (
+              <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+                <p className="flex items-center gap-1.5 font-bold">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                  আজকের ক্যাশ গণনা জমা হয়েছে।
+                </p>
+                <p>
+                  Opening ₹{Number(openingCashInput || 0).toFixed(0)} + Cash
+                  Bills ₹{cashBillsTotal.toFixed(0)} = Expected ₹
+                  {expectedCash.toFixed(0)} • UPI: ₹{upiTotal.toFixed(0)} •
+                  Due: ₹{dueTotal.toFixed(0)}
+                </p>
+                <p>
+                  গোনা ক্যাশ: ₹{Number(closingRow?.closing_cash || 0).toFixed(0)}{' '}
+                  • পার্থক্য: ₹{diffAfterSubmit.toFixed(0)}
+                </p>
+              </div>
+            ) : (
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                ড্রয়ারে গোনা ক্যাশ জমা দেওয়ার পর সিস্টেমের হিসাব ও মিলানো
+                দেখানো হবে।
+              </p>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="0"
+                value={finalCashInput}
+                onChange={(e) => setFinalCashInput(e.target.value)}
+                placeholder="ড্রয়ারে হাতে গোনা ফাইনাল ক্যাশ (₹)"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <button
+                type="button"
+                disabled={savingClosing}
+                onClick={handleSaveFinalCash}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {savingClosing ? 'সেভ...' : 'জমা দিন'}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
