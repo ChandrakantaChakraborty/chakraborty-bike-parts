@@ -110,6 +110,95 @@ function ChartTooltip({ active, payload, label, chartMode }) {
   );
 }
 
+async function fetchCleanOpsSummary(fromDate, toDate) {
+  const fromIso = `${fromDate}T00:00:00`;
+  const toIso = `${toDate}T23:59:59.999`;
+
+  const [ordersRes, waiversRes, demandRes] = await Promise.all([
+    supabase
+      .from('stock_orders')
+      .select('status, ordered_qty, received_qty, received_at, parts(name, part_name, stock_qty, current_stock)')
+      .order('created_at', { ascending: false })
+      .limit(300),
+    supabase
+      .from('due_waivers')
+      .select('customer_name, waived_amount, reason, created_at')
+      .gte('created_at', fromIso)
+      .lte('created_at', toIso),
+    supabase
+      .from('customer_part_requests')
+      .select('part_name, bike_model, request_count, last_requested_at')
+      .order('request_count', { ascending: false })
+      .limit(20),
+  ]);
+
+  const rows = ordersRes.data || [];
+
+  const toOrderWishlist = rows
+    .filter(
+      (r) =>
+        r.status === 'wishlist' ||
+        r.status === 'to_order' ||
+        (r.status === 'pending' && Number(r.ordered_qty || 0) <= 0)
+    )
+    .slice(0, 20)
+    .map((r) => ({
+      part: r.parts?.part_name || r.parts?.name || 'Part',
+      live_stock: Number(r.parts?.stock_qty ?? r.parts?.current_stock ?? 0),
+    }));
+
+  const pendingOrders = rows
+    .filter((r) => r.status === 'pending' && Number(r.ordered_qty || 0) > 0)
+    .slice(0, 20)
+    .map((r) => ({
+      part: r.parts?.part_name || r.parts?.name || 'Part',
+      ordered: Number(r.ordered_qty || 0),
+      received: Number(r.received_qty || 0),
+      remaining: Math.max(
+        0,
+        Number(r.ordered_qty || 0) - Number(r.received_qty || 0)
+      ),
+    }));
+
+  const confirmedDeliveries = rows
+    .filter(
+      (r) =>
+        r.status === 'received' &&
+        r.received_at &&
+        r.received_at.slice(0, 10) >= fromDate &&
+        r.received_at.slice(0, 10) <= toDate
+    )
+    .slice(0, 20)
+    .map((r) => ({
+      part: r.parts?.part_name || r.parts?.name || 'Part',
+      received_qty: Number(r.received_qty || 0),
+    }));
+
+  const waivers = waiversRes.data || [];
+  const waivedTotal = waivers.reduce(
+    (s, w) => s + Number(w.waived_amount || 0),
+    0
+  );
+
+  const customerDemands = (demandRes.data || []).map((d) => ({
+    part: d.part_name,
+    model: d.bike_model || 'Universal',
+    request_count: Number(d.request_count || 0),
+  }));
+
+  return {
+    due_waivers: {
+      count: waivers.length,
+      total_waived: Number(waivedTotal.toFixed(2)),
+      note: 'Waived dues are NOT added to Cash or UPI.',
+    },
+    to_order_wishlist: toOrderWishlist,
+    pending_orders: pendingOrders,
+    confirmed_deliveries: confirmedDeliveries,
+    customer_demands: customerDemands,
+  };
+}
+
 export default function AiAssistant() {
   const initialRange = getPresetRange('today');
 
@@ -120,13 +209,14 @@ export default function AiAssistant() {
   const [dateTo, setDateTo] = useState(initialRange.to);
 
   const [report, setReport] = useState(null);
+  const [opsSummary, setOpsSummary] = useState(null);
   const [reportLoading, setReportLoading] = useState(false);
 
   const [prompt, setPrompt] = useState('');
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "কোন পার্টসে কত লাভ হয়েছে?", "কারা কত ডিউ রেখেছে?"',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "কত ডিউ মকুব হয়েছে?", "কোন মাল পেন্ডিং বা ডিমান্ডে আছে?"',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -138,6 +228,9 @@ export default function AiAssistant() {
   const fetchManagerReport = useCallback(async (fromDate, toDate) => {
     setReportLoading(true);
     try {
+      const summary = await fetchCleanOpsSummary(fromDate, toDate);
+      setOpsSummary(summary);
+
       const { data: rpcData, error: rpcErr } = await supabase.rpc(
         'get_manager_report',
         { p_from: fromDate, p_to: toDate }
@@ -147,10 +240,9 @@ export default function AiAssistant() {
         const normalized =
           typeof rpcData === 'string' ? JSON.parse(rpcData) : rpcData;
         setReport(normalized);
-        return normalized;
+        return { report: normalized, summary };
       }
 
-      // Fallback: সরাসরি টেবিল থেকে একক সোর্স (Single Source of Truth) হিসাব
       const fromIso = `${fromDate}T00:00:00`;
       const toIso = `${toDate}T23:59:59.999`;
 
@@ -334,7 +426,7 @@ export default function AiAssistant() {
       };
 
       setReport(fallbackReport);
-      return fallbackReport;
+      return { report: fallbackReport, summary };
     } catch (err) {
       setError(err?.message || 'রিপোর্ট ডেটা আনা যায়নি।');
       return null;
@@ -429,20 +521,16 @@ export default function AiAssistant() {
           setDateTo(inferred.to);
         }
 
-        const verifiedReport = await fetchManagerReport(
-          inferred.from,
-          inferred.to
-        );
+        const verified = await fetchManagerReport(inferred.from, inferred.to);
 
         finalPrompt = [
           'You are a strict SQL-grounded Business Manager for Chakraborty Bike Parts.',
           'Answer in simple Bengali or Banglish using plain text (do NOT use ** markdown bold markers).',
-          'RULE: Use ONLY the numbers inside VERIFIED_SQL_REPORT below. Never invent or alter sales, profit, due, counts, or names.',
-          'For part-level profit questions, use top_parts[].profit and top_parts[].revenue.',
-          'If missing_cost_items_count > 0, clearly note that profit is partial because some sold items lack cost_price/purchase_price.',
-          'If data for a specific question is missing in VERIFIED_SQL_REPORT, say clearly that it is not in the selected date range.',
+          'RULE: Use ONLY the numbers inside VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY below. Never invent or alter sales, profit, due, waivers, orders, or demands.',
+          'Waived dues are NOT cash/UPI collections; report them separately.',
           `APP_SECTIONS:\n${JSON.stringify(APP_SECTIONS_MAP)}`,
-          `VERIFIED_SQL_REPORT:\n${JSON.stringify(verifiedReport || {})}`,
+          `VERIFIED_SQL_REPORT:\n${JSON.stringify(verified?.report || {})}`,
+          `CLEAN_OPS_SUMMARY:\n${JSON.stringify(verified?.summary || {})}`,
           `Question: ${userText}`,
         ].join('\n\n');
       }
@@ -573,11 +661,10 @@ export default function AiAssistant() {
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                     <p className="text-[11px] text-slate-500">
-                      লো-স্টক / মিসম্যাচ
+                      ডিউ মকুব (রেঞ্জ)
                     </p>
                     <p className="text-sm font-extrabold text-amber-700">
-                      {report.low_stock_count ?? 0} /{' '}
-                      {report.mismatch_count ?? 0}
+                      ₹{Number(opsSummary?.due_waivers?.total_waived || 0).toFixed(0)}
                     </p>
                   </div>
                 </div>
@@ -697,7 +784,7 @@ export default function AiAssistant() {
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: আজকের বিক্রি কত? বা কোন পার্টসে কত লাভ হয়েছে?'
+              ? 'যেমন: আজকের বিক্রি কত? বা কত ডিউ মকুব হয়েছে?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
