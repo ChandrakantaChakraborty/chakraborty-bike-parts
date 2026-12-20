@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import { isStrictlyOwner } from '../utils/ownerDeleteGuard';
@@ -7,13 +7,17 @@ import { BarcodePdfModal } from '../components/BarcodePdfModal';
 import { AppShell } from '../components/layout/AppShell';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
+  ArrowUpDown,
+  BookmarkPlus,
   Calculator,
   Camera,
   Check,
   CheckCircle2,
+  ClipboardList,
   Copy,
   Edit3,
   FileDown,
+  Flame,
   Minus,
   PackageCheck,
   PackagePlus,
@@ -23,6 +27,7 @@ import {
   ShoppingBag,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 
@@ -118,10 +123,26 @@ export default function Parts() {
   const canDeleteAsOwner = isStrictlyOwner(profile);
 
   const [parts, setParts] = useState([]);
-  const [pendingOrders, setPendingOrders] = useState([]);
+  const [toOrderList, setToOrderList] = useState([]); // status: 'to_order'
+  const [toOrderQtyMap, setToOrderQtyMap] = useState({});
+  const [pendingOrders, setPendingOrders] = useState([]); // status: 'pending'
   const [orderQtyMap, setOrderQtyMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
+
+  // ফিল্টার ও সর্টিং
   const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'alpha' | 'model' | 'category' | 'low_first'
+  const [selectedModelFilter, setSelectedModelFilter] = useState('ALL');
+
+  // দোকানে নেই এমন পার্টসের কাস্টমার চাহিদা
+  const [demandRequests, setDemandRequests] = useState([]);
+  const [demandLogs, setDemandLogs] = useState([]);
+  const [demandName, setDemandName] = useState('');
+  const [demandModel, setDemandModel] = useState('');
+  const [demandNote, setDemandNote] = useState('');
+  const [demandRange, setDemandRange] = useState('all'); // '7d' | '1m' | '1y' | 'all'
+  const [demandSort, setDemandSort] = useState('most'); // 'most' | 'newest'
+  const [showDemandSection, setShowDemandSection] = useState(false);
 
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState(EMPTY_FORM);
@@ -148,6 +169,7 @@ export default function Parts() {
   const [scanning, setScanning] = useState(false);
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
+  const addFormRef = useRef(null);
   const scannerContainerId = 'parts-qr-scanner';
 
   useEffect(() => {
@@ -164,16 +186,25 @@ export default function Parts() {
     setLoading(true);
     setError('');
 
-    const [partsRes, ordersRes] = await Promise.all([
+    const [partsRes, ordersRes, demandRes, logsRes] = await Promise.all([
       supabase
         .from('parts')
         .select('*')
         .order('created_at', { ascending: false }),
       supabase
         .from('stock_orders')
-        .select('*, parts(name, part_name)')
-        .eq('status', 'pending')
+        .select('*, parts(name, part_name, bike_model, brand, stock_qty, current_stock)')
+        .in('status', ['to_order', 'pending'])
         .order('created_at', { ascending: false }),
+      supabase
+        .from('customer_part_requests')
+        .select('*')
+        .order('last_requested_at', { ascending: false }),
+      supabase
+        .from('customer_part_request_logs')
+        .select('id, request_id, requested_at')
+        .order('requested_at', { ascending: false })
+        .limit(2000),
     ]);
 
     if (partsRes.error) {
@@ -182,20 +213,53 @@ export default function Parts() {
       setParts(partsRes.data || []);
     }
 
-    if (!ordersRes.error && ordersRes.data) {
-      const formatted = ordersRes.data.map((row) => ({
-        orderId: row.id,
-        partId: row.part_id,
-        name: row.parts?.part_name || row.parts?.name || 'Unknown Part',
-        orderedQty: row.ordered_qty,
-        createdAt: row.created_at,
-      }));
-      setPendingOrders(formatted);
+    if (ordersRes.error) {
+      setError((prev) => prev || ordersRes.error.message);
+    } else if (ordersRes.data) {
+      const wishlist = [];
+      const pending = [];
       const initialRecMap = {};
-      formatted.forEach((item) => {
-        initialRecMap[item.orderId] = String(item.orderedQty);
+
+      ordersRes.data.forEach((row) => {
+        const partName =
+          row.parts?.part_name || row.parts?.name || 'Unknown Part';
+        const bikeModel = row.parts?.bike_model || 'Universal';
+        if (row.status === 'to_order') {
+          wishlist.push({
+            orderId: row.id,
+            partId: row.part_id,
+            name: partName,
+            bikeModel,
+            createdAt: row.created_at,
+          });
+        } else if (row.status === 'pending') {
+          const orderedQty = Number(row.ordered_qty || 0);
+          const receivedQty = Number(row.received_qty || 0);
+          const remainingQty = Math.max(0, orderedQty - receivedQty);
+          pending.push({
+            orderId: row.id,
+            partId: row.part_id,
+            name: partName,
+            bikeModel,
+            orderedQty,
+            receivedQty,
+            remainingQty,
+            createdAt: row.created_at,
+          });
+          initialRecMap[row.id] = String(remainingQty || orderedQty);
+        }
       });
+
+      setToOrderList(wishlist);
+      setPendingOrders(pending);
       setReceiveQtyMap(initialRecMap);
+    }
+
+    if (!demandRes.error && demandRes.data) {
+      setDemandRequests(demandRes.data);
+    }
+    if (!logsRes.error && logsRes.data) {
+      setDemandLogs(logsRes.data);
     }
 
     setLoading(false);
@@ -396,6 +460,109 @@ export default function Parts() {
     await logActivity('ADJUST_STOCK', `${partLabel}: ${currentQty} -> ${nextQty}`);
   }
 
+  // ১. "অর্ডার দিতে হবে" লিস্টে যুক্ত করা (লাইভ স্টক দেখাবে)
+  async function handleAddToOrderList(part) {
+    setError('');
+    setMessage('');
+
+    const already = toOrderList.some((x) => x.partId === part.id);
+    if (already) {
+      setMessage(`"${part.displayName}" আগেই অর্ডার লিস্টে রাখা আছে।`);
+      return;
+    }
+
+    const { data, error: insErr } = await supabase
+      .from('stock_orders')
+      .insert([
+        {
+          part_id: part.id,
+          ordered_qty: 0,
+          received_qty: 0,
+          status: 'to_order',
+        },
+      ])
+      .select()
+      .single();
+
+    if (insErr) {
+      setError(insErr.message);
+      return;
+    }
+
+    setToOrderList((prev) => [
+      {
+        orderId: data.id,
+        partId: part.id,
+        name: part.displayName,
+        bikeModel: part.displayModel,
+        createdAt: data.created_at,
+      },
+      ...prev,
+    ]);
+    setMessage(`"${part.displayName}" অর্ডার দিতে হবে লিস্টে যোগ হয়েছে।`);
+  }
+
+  async function handleRemoveFromToOrderList(item) {
+    setError('');
+    const { error: delErr } = await supabase
+      .from('stock_orders')
+      .delete()
+      .eq('id', item.orderId);
+
+    if (delErr) {
+      setError(delErr.message);
+      return;
+    }
+    setToOrderList((prev) => prev.filter((x) => x.orderId !== item.orderId));
+  }
+
+  // To-Order লিস্ট থেকে সংখ্যা বসিয়ে আসল Order লিস্টে পাঠানো
+  async function handleMoveWishlistToOrder(item) {
+    const qty = Number(toOrderQtyMap[item.orderId] || 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setError('কত পিস অর্ডার করবে তার সংখ্যা বসাও।');
+      return;
+    }
+
+    setError('');
+    setMessage('');
+
+    const { error: updErr } = await supabase
+      .from('stock_orders')
+      .update({
+        ordered_qty: qty,
+        received_qty: 0,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      })
+      .eq('id', item.orderId);
+
+    if (updErr) {
+      setError(updErr.message);
+      return;
+    }
+
+    setToOrderList((prev) => prev.filter((x) => x.orderId !== item.orderId));
+    setToOrderQtyMap((prev) => ({ ...prev, [item.orderId]: '' }));
+    setPendingOrders((prev) => [
+      {
+        orderId: item.orderId,
+        partId: item.partId,
+        name: item.name,
+        bikeModel: item.bikeModel,
+        orderedQty: qty,
+        receivedQty: 0,
+        remainingQty: qty,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    setReceiveQtyMap((prev) => ({ ...prev, [item.orderId]: String(qty) }));
+    setMessage(`${item.name} — ${qty} পিস অর্ডার লিস্টে চলে গেছে।`);
+    await logActivity('PLACE_ORDER', `Ordered ${qty} pcs of ${item.name}`);
+  }
+
+  // সরাসরি কার্ড থেকে সংখ্যা বসিয়ে অর্ডার দেওয়া
   async function handlePlaceOrder(part) {
     const qty = Number(orderQtyMap[part.id] || 0);
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -412,6 +579,7 @@ export default function Parts() {
         {
           part_id: part.id,
           ordered_qty: qty,
+          received_qty: 0,
           status: 'pending',
         },
       ])
@@ -428,7 +596,10 @@ export default function Parts() {
       orderId: data.id,
       partId: part.id,
       name: partLabel,
+      bikeModel: part.bike_model || 'Universal',
       orderedQty: qty,
+      receivedQty: 0,
+      remainingQty: qty,
       createdAt: data.created_at,
     };
 
@@ -439,12 +610,11 @@ export default function Parts() {
     await logActivity('PLACE_ORDER', `Ordered ${qty} pcs of ${partLabel}`);
   }
 
+  // পার্শিয়াল বা সম্পূর্ণ ডেলিভারি রিসিভ কনফার্ম
   async function handleConfirmReceived(orderItem) {
-    const receivedQty = Number(
-      receiveQtyMap[orderItem.orderId] ?? orderItem.orderedQty
-    );
-    if (!Number.isFinite(receivedQty) || receivedQty <= 0) {
-      setError('কত পিস মাল এসেছে তা বসাও।');
+    const arrivedNow = Number(receiveQtyMap[orderItem.orderId] ?? 0);
+    if (!Number.isFinite(arrivedNow) || arrivedNow <= 0) {
+      setError('কত পিস মাল এসেছে তা গুনতি করে বসাও।');
       return;
     }
 
@@ -456,10 +626,11 @@ export default function Parts() {
 
     setError('');
     setMessage('');
+
     const currentQty = Number(
       currentPart.stock_qty ?? currentPart.current_stock ?? 0
     );
-    const nextStock = currentQty + receivedQty;
+    const nextStock = currentQty + arrivedNow;
     const minVal = Number(
       currentPart.min_stock ?? currentPart.min_stock_alert ?? 2
     );
@@ -484,11 +655,15 @@ export default function Parts() {
       return;
     }
 
+    const totalReceived = Number(orderItem.receivedQty || 0) + arrivedNow;
+    const remaining = Math.max(0, Number(orderItem.orderedQty || 0) - totalReceived);
+    const isFullyDone = remaining === 0;
+
     const { error: orderUpdateErr } = await supabase
       .from('stock_orders')
       .update({
-        status: 'received',
-        received_qty: receivedQty,
+        status: isFullyDone ? 'received' : 'pending',
+        received_qty: totalReceived,
         received_at: new Date().toISOString(),
       })
       .eq('id', orderItem.orderId);
@@ -511,16 +686,184 @@ export default function Parts() {
           : p
       )
     );
+
+    if (isFullyDone) {
+      setPendingOrders((prev) =>
+        prev.filter((item) => item.orderId !== orderItem.orderId)
+      );
+      setMessage(
+        `${partLabel} — ${arrivedNow} পিস স্টকে যোগ হয়ে পুরো অর্ডার সম্পন্ন হয়েছে (মোট স্টক: ${nextStock})।`
+      );
+    } else {
+      setPendingOrders((prev) =>
+        prev.map((item) =>
+          item.orderId === orderItem.orderId
+            ? {
+                ...item,
+                receivedQty: totalReceived,
+                remainingQty: remaining,
+              }
+            : item
+        )
+      );
+      setReceiveQtyMap((prev) => ({
+        ...prev,
+        [orderItem.orderId]: String(remaining),
+      }));
+      setMessage(
+        `${partLabel} — ${arrivedNow} পিস স্টকে যোগ হয়েছে। এখনো ${remaining} পিস বাকি সেভ রইল।`
+      );
+    }
+
+    await logActivity(
+      'RECEIVE_STOCK',
+      `Received ${arrivedNow} pcs of ${partLabel} -> stock ${nextStock} (remaining ${remaining})`
+    );
+  }
+
+  // ভুল অর্ডার বা বাকি থাকা অংশ ক্যানসেল করে জায়গা ফাঁকা করা
+  async function handleCancelOrderRow(orderItem) {
+    const ok = window.confirm(
+      `"${orderItem.name}"-এর বাকি অর্ডার ক্যানসেল করে তালিকা থেকে সরাবেন? (আগে যেটুকু স্টকে যোগ হয়েছে তা থাকবে)`
+    );
+    if (!ok) return;
+
+    setError('');
+    setMessage('');
+
+    const { error: cancelErr } = await supabase
+      .from('stock_orders')
+      .update({ status: 'cancelled' })
+      .eq('id', orderItem.orderId);
+
+    if (cancelErr) {
+      setError(cancelErr.message);
+      return;
+    }
+
     setPendingOrders((prev) =>
       prev.filter((item) => item.orderId !== orderItem.orderId)
     );
+    setMessage(`"${orderItem.name}" অর্ডার লিস্ট থেকে ফাঁকা করা হয়েছে।`);
+  }
+
+  // কাস্টমার ডিমান্ড (দোকানে নেই এমন পার্টস)
+  async function handleAddDemandRequest(e) {
+    e.preventDefault();
+    const cleanName = demandName.trim();
+    if (!cleanName) {
+      setError('যে পার্টসটি কাস্টমার চেয়েছে তার নাম লিখো।');
+      return;
+    }
+
+    setError('');
+    setMessage('');
+
+    const existing = demandRequests.find(
+      (r) => r.part_name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+
+    if (existing) {
+      await handleIncrementDemand(existing);
+      setDemandName('');
+      setDemandModel('');
+      setDemandNote('');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const { data, error: insErr } = await supabase
+      .from('customer_part_requests')
+      .insert([
+        {
+          part_name: cleanName,
+          bike_model: demandModel.trim() || 'Universal',
+          notes: demandNote.trim() || null,
+          request_count: 1,
+          last_requested_at: nowIso,
+        },
+      ])
+      .select()
+      .single();
+
+    if (insErr) {
+      setError(insErr.message);
+      return;
+    }
+
+    const { data: logRow } = await supabase
+      .from('customer_part_request_logs')
+      .insert([{ request_id: data.id, requested_at: nowIso }])
+      .select()
+      .single();
+
+    setDemandRequests((prev) => [data, ...prev]);
+    if (logRow) setDemandLogs((prev) => [logRow, ...prev]);
+    setDemandName('');
+    setDemandModel('');
+    setDemandNote('');
+    setMessage(`"${cleanName}" কাস্টমার চাহিদা তালিকায় সেভ হয়েছে।`);
+  }
+
+  async function handleIncrementDemand(reqItem) {
+    setError('');
+    const nowIso = new Date().toISOString();
+    const nextCount = Number(reqItem.request_count || 0) + 1;
+
+    const { error: updErr } = await supabase
+      .from('customer_part_requests')
+      .update({
+        request_count: nextCount,
+        last_requested_at: nowIso,
+      })
+      .eq('id', reqItem.id);
+
+    if (updErr) {
+      setError(updErr.message);
+      return;
+    }
+
+    const { data: logRow } = await supabase
+      .from('customer_part_request_logs')
+      .insert([{ request_id: reqItem.id, requested_at: nowIso }])
+      .select()
+      .single();
+
+    setDemandRequests((prev) =>
+      prev.map((r) =>
+        r.id === reqItem.id
+          ? { ...r, request_count: nextCount, last_requested_at: nowIso }
+          : r
+      )
+    );
+    if (logRow) setDemandLogs((prev) => [logRow, ...prev]);
+    setMessage(`"${reqItem.part_name}" চাহিদা +1 হয়ে ${nextCount} বার হয়েছে।`);
+  }
+
+  function handleMoveDemandToInventoryForm(reqItem) {
+    setForm((prev) => ({
+      ...prev,
+      name: reqItem.part_name,
+      bike_model: reqItem.bike_model || 'Universal',
+    }));
+    addFormRef.current?.scrollIntoView({ behavior: 'smooth' });
     setMessage(
-      `${partLabel} — ${receivedQty} পিস রিসিভ কনফার্ম হয়েছে (নতুন স্টক: ${nextStock})।`
+      `"${reqItem.part_name}" ওপরের নতুন পার্টস ফর্মে বসানো হয়েছে — দাম ও স্টক দিয়ে সেভ করো।`
     );
-    await logActivity(
-      'RECEIVE_STOCK',
-      `Received ${receivedQty} pcs of ${partLabel} -> stock ${nextStock}`
-    );
+  }
+
+  async function handleDeleteDemand(reqItem) {
+    const { error: delErr } = await supabase
+      .from('customer_part_requests')
+      .delete()
+      .eq('id', reqItem.id);
+
+    if (delErr) {
+      setError(delErr.message);
+      return;
+    }
+    setDemandRequests((prev) => prev.filter((r) => r.id !== reqItem.id));
+    setDemandLogs((prev) => prev.filter((l) => l.request_id !== reqItem.id));
   }
 
   function handleRequestDeletePart(part) {
@@ -547,6 +890,7 @@ export default function Parts() {
     const partLabel = target.name || target.part_name || 'Part';
     setParts((prev) => prev.filter((p) => p.id !== target.id));
     setPendingOrders((prev) => prev.filter((o) => o.partId !== target.id));
+    setToOrderList((prev) => prev.filter((o) => o.partId !== target.id));
     if (editingId === target.id) setEditingId(null);
     setPartToDelete(null);
     setMessage(`${partLabel} ডিলিট করা হয়েছে।`);
@@ -556,43 +900,155 @@ export default function Parts() {
     );
   }
 
-  const normalizedParts = parts.map((p) => ({
-    ...p,
-    displayName: p.name || p.part_name || 'Unnamed Part',
-    displayCode: p.barcode || p.sku || p.part_number || '',
-    displayPartNumber: p.part_number || p.sku || '',
-    displayModel: p.bike_model || 'Universal',
-    displayBrand: p.brand || 'Generic',
-    displayRack: p.rack_location || 'Main Rack',
-    displayStatus: p.restock_status || 'in_stock',
-    displayCost: Number(p.cost_price ?? p.purchase_price ?? 0),
-    displayRetail: Number(p.retail_price ?? p.retail_mrp ?? 0),
-    displayMechanic: Number(
-      p.mechanic_price ?? p.mechanic_rate ?? p.retail_price ?? p.retail_mrp ?? 0
-    ),
-    displayStock: Number(p.stock_qty ?? p.current_stock ?? 0),
-    displayMin: Number(p.min_stock ?? p.min_stock_alert ?? 2),
-  }));
+  const normalizedParts = useMemo(
+    () =>
+      parts.map((p) => ({
+        ...p,
+        displayName: p.name || p.part_name || 'Unnamed Part',
+        displayCode: p.barcode || p.sku || p.part_number || '',
+        displayPartNumber: p.part_number || p.sku || '',
+        displayModel: p.bike_model || 'Universal',
+        displayBrand: p.brand || 'Generic',
+        displayRack: p.rack_location || 'Main Rack',
+        displayCategory: p.category || 'Engine & Clutch',
+        displayStatus: p.restock_status || 'in_stock',
+        displayCost: Number(p.cost_price ?? p.purchase_price ?? 0),
+        displayRetail: Number(p.retail_price ?? p.retail_mrp ?? 0),
+        displayMechanic: Number(
+          p.mechanic_price ??
+            p.mechanic_rate ??
+            p.retail_price ??
+            p.retail_mrp ??
+            0
+        ),
+        displayStock: Number(p.stock_qty ?? p.current_stock ?? 0),
+        displayMin: Number(p.min_stock ?? p.min_stock_alert ?? 2),
+      })),
+    [parts]
+  );
+
+  // লাইভ স্টক ম্যাপ (To-Order লিস্টে সবসময় বর্তমান স্টক দেখানোর জন্য)
+  const liveStockByPartId = useMemo(() => {
+    const map = {};
+    normalizedParts.forEach((p) => {
+      map[p.id] = p.displayStock;
+    });
+    return map;
+  }, [normalizedParts]);
+
+  const uniqueBikeModels = useMemo(() => {
+    const set = new Set();
+    normalizedParts.forEach((p) => {
+      if (p.displayModel) set.add(p.displayModel);
+    });
+    return ['ALL', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [normalizedParts]);
 
   const lowStockCount = normalizedParts.filter(
     (p) => p.displayStock <= p.displayMin
   ).length;
 
-  const filteredParts = normalizedParts.filter((p) => {
-    const isLow = p.displayStock <= p.displayMin;
-    if (onlyLowStock && !isLow) return false;
+  const filteredParts = useMemo(() => {
+    const list = normalizedParts.filter((p) => {
+      const isLow = p.displayStock <= p.displayMin;
+      if (onlyLowStock && !isLow) return false;
+      if (
+        selectedModelFilter !== 'ALL' &&
+        p.displayModel.toLowerCase() !== selectedModelFilter.toLowerCase()
+      ) {
+        return false;
+      }
 
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      String(p.displayName).toLowerCase().includes(q) ||
-      String(p.displayCode).toLowerCase().includes(q) ||
-      String(p.displayPartNumber).toLowerCase().includes(q) ||
-      String(p.displayBrand).toLowerCase().includes(q) ||
-      String(p.displayModel).toLowerCase().includes(q) ||
-      String(p.displayRack).toLowerCase().includes(q)
-    );
-  });
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(p.displayName).toLowerCase().includes(q) ||
+        String(p.displayCode).toLowerCase().includes(q) ||
+        String(p.displayPartNumber).toLowerCase().includes(q) ||
+        String(p.displayBrand).toLowerCase().includes(q) ||
+        String(p.displayModel).toLowerCase().includes(q) ||
+        String(p.displayRack).toLowerCase().includes(q) ||
+        String(p.displayCategory).toLowerCase().includes(q)
+      );
+    });
+
+    const sorted = [...list];
+    if (sortBy === 'alpha') {
+      sorted.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    } else if (sortBy === 'model') {
+      sorted.sort(
+        (a, b) =>
+          a.displayModel.localeCompare(b.displayModel) ||
+          a.displayName.localeCompare(b.displayName)
+      );
+    } else if (sortBy === 'category') {
+      // একই টাইপ/নামের জিনিস পরপর সাজানো
+      sorted.sort(
+        (a, b) =>
+          a.displayCategory.localeCompare(b.displayCategory) ||
+          a.displayName.localeCompare(b.displayName)
+      );
+    } else if (sortBy === 'low_first') {
+      sorted.sort((a, b) => a.displayStock - b.displayStock);
+    }
+    return sorted;
+  }, [
+    normalizedParts,
+    onlyLowStock,
+    selectedModelFilter,
+    search,
+    sortBy,
+  ]);
+
+  // কাস্টমার ডিমান্ড ফিল্টার ও সর্টিং (৭ দিন / ১ মাস / ১ বছর / All Time)
+  const filteredDemands = useMemo(() => {
+    const now = Date.now();
+    const rangeMsMap = {
+      '7d': 7 * 24 * 60 * 60 * 1000,
+      '1m': 30 * 24 * 60 * 60 * 1000,
+      '1y': 365 * 24 * 60 * 60 * 1000,
+    };
+    const cutoff =
+      demandRange === 'all' ? 0 : now - (rangeMsMap[demandRange] || 0);
+
+    const periodCountMap = {};
+    if (demandRange !== 'all') {
+      demandLogs.forEach((log) => {
+        const ts = new Date(log.requested_at).getTime();
+        if (ts >= cutoff) {
+          periodCountMap[log.request_id] =
+            (periodCountMap[log.request_id] || 0) + 1;
+        }
+      });
+    }
+
+    const enriched = demandRequests
+      .map((req) => {
+        const periodCount =
+          demandRange === 'all'
+            ? Number(req.request_count || 1)
+            : periodCountMap[req.id] || 0;
+        return {
+          ...req,
+          displayCount: periodCount,
+        };
+      })
+      .filter((req) => (demandRange === 'all' ? true : req.displayCount > 0));
+
+    if (demandSort === 'most') {
+      enriched.sort(
+        (a, b) =>
+          b.displayCount - a.displayCount ||
+          new Date(b.last_requested_at) - new Date(a.last_requested_at)
+      );
+    } else {
+      enriched.sort(
+        (a, b) =>
+          new Date(b.last_requested_at) - new Date(a.last_requested_at)
+      );
+    }
+    return enriched;
+  }, [demandRequests, demandLogs, demandRange, demandSort]);
 
   // ক্যালকুলেটরের হিসাব
   const mrpNum = Math.max(0, Number(calcMrp) || 0);
@@ -614,20 +1070,31 @@ export default function Parts() {
               স্পেয়ার পার্টস, স্টক ও অর্ডার
             </h2>
             <p className="text-xs text-slate-500">
-              মোট আইটেম: {normalizedParts.length} | কম স্টক:{' '}
-              <strong>{lowStockCount}</strong> | পেন্ডিং অর্ডার:{' '}
+              মোট: {normalizedParts.length} | কম স্টক:{' '}
+              <strong>{lowStockCount}</strong> | অর্ডার দিতে হবে:{' '}
+              <strong>{toOrderList.length}</strong> | পেন্ডিং অর্ডার:{' '}
               <strong>{pendingOrders.length}</strong>
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowBarcodeModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
-          >
-            <FileDown className="h-4 w-4" />
-            ছোট স্টিকার PDF
-          </button>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowDemandSection((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-bold text-purple-800 hover:bg-purple-100"
+            >
+              <Flame className="h-4 w-4" />
+              কাস্টমার ডিমান্ড ({demandRequests.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBarcodeModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
+            >
+              <FileDown className="h-4 w-4" />
+              ছোট স্টিকার PDF
+            </button>
+          </div>
         </div>
 
         {message && (
@@ -642,6 +1109,77 @@ export default function Parts() {
           </div>
         )}
 
+        {/* ১. "অর্ডার দিতে হবে" লিস্ট (লাইভ বর্তমান স্টক সহ) */}
+        {toOrderList.length > 0 && (
+          <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
+              <ClipboardList className="h-4 w-4 text-indigo-700" />
+              <span>
+                অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})
+              </span>
+            </div>
+
+            {toOrderList.map((item) => {
+              const liveStock = liveStockByPartId[item.partId] ?? 0;
+              return (
+                <div
+                  key={item.orderId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5"
+                >
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {item.name}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      মডেল: {item.bikeModel} •{' '}
+                      <strong
+                        className={
+                          liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
+                        }
+                      >
+                        এখন দোকানে লাইভ স্টক: {liveStock} পিস
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="কত পিস?"
+                      value={toOrderQtyMap[item.orderId] ?? ''}
+                      onChange={(e) =>
+                        setToOrderQtyMap((prev) => ({
+                          ...prev,
+                          [item.orderId]: e.target.value,
+                        }))
+                      }
+                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleMoveWishlistToOrder(item)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      অর্ডার দাও
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFromToOrderList(item)}
+                      className="rounded-lg border border-slate-300 p-1.5 text-slate-500 hover:bg-slate-100"
+                      title="লিস্ট থেকে সরাও"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ২. অর্ডার দেওয়া মাল — এলে কনফার্ম / বাকি সেভ / ক্যানসেল */}
         {pendingOrders.length > 0 && (
           <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
             <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
@@ -660,17 +1198,21 @@ export default function Parts() {
                   <p className="text-sm font-bold text-slate-900">
                     {orderItem.name}
                   </p>
-                  <p className="text-xs text-slate-500">
-                    অর্ডার দেওয়া: <strong>{orderItem.orderedQty}</strong> পিস
+                  <p className="text-xs text-slate-600">
+                    মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> পিস •
+                    আগে এসেছে: <strong>{orderItem.receivedQty}</strong> •{' '}
+                    <span className="font-bold text-amber-800">
+                      বাকি: {orderItem.remainingQty} পিস
+                    </span>
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     type="number"
                     min="1"
                     value={
-                      receiveQtyMap[orderItem.orderId] ?? orderItem.orderedQty
+                      receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty
                     }
                     onChange={(e) =>
                       setReceiveQtyMap((prev) => ({
@@ -688,13 +1230,164 @@ export default function Parts() {
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     মাল এসেছে
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCancelOrderRow(orderItem)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    title="ভুল অর্ডার বা বাকিটা বাতিল করে জায়গা ফাঁকা করো"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Cancel
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         )}
 
+        {/* ৩. দোকানে নেই এমন পার্টসের কাস্টমার চাহিদা সেকশন */}
+        {showDemandSection && (
+          <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-purple-950">
+                <Flame className="h-4 w-4 text-purple-700" />
+                <span>দোকানে নেই এমন পার্টসের চাহিদা (Customer Demand)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDemandSection(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleAddDemandRequest}
+              className="grid grid-cols-1 gap-2 sm:grid-cols-4"
+            >
+              <input
+                type="text"
+                placeholder="যে পার্টস কাস্টমার চেয়েছে *"
+                value={demandName}
+                onChange={(e) => setDemandName(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="বাইক মডেল (যেমন: Pulsar 150)"
+                value={demandModel}
+                onChange={(e) => setDemandModel(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="নোট (ঐচ্ছিক)"
+                value={demandNote}
+                onChange={(e) => setDemandNote(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-purple-700 py-2 text-xs font-bold text-white hover:bg-purple-800"
+              >
+                + ডিমান্ড সেভ করো
+              </button>
+            </form>
+
+            {/* সময় ও সর্ট ফিল্টার */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { id: '7d', label: '৭ দিন' },
+                  { id: '1m', label: '১ মাস' },
+                  { id: '1y', label: '১ বছর' },
+                  { id: 'all', label: 'All Time' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDemandRange(tab.id)}
+                    className={`rounded-lg px-2.5 py-1 font-bold ${
+                      demandRange === tab.id
+                        ? 'bg-purple-700 text-white'
+                        : 'border border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                value={demandSort}
+                onChange={(e) => setDemandSort(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700"
+              >
+                <option value="most">সবচেয়ে বেশি চাহিদা আগে</option>
+                <option value="newest">তারিখ অনুযায়ী নতুন আগে</option>
+              </select>
+            </div>
+
+            {filteredDemands.length === 0 ? (
+              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+                এই সময়ে কোনো কাস্টমার ডিমান্ড রেকর্ড নেই।
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {filteredDemands.map((req) => (
+                  <div
+                    key={req.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-200 bg-white p-2.5 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-900">
+                        {req.part_name}{' '}
+                        <span className="ml-1 rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-extrabold text-purple-800">
+                          {req.displayCount} বার চেয়েছে
+                        </span>
+                      </p>
+                      <p className="text-slate-500">
+                        মডেল: {req.bike_model || 'Universal'}
+                        {req.notes ? ` • ${req.notes}` : ''} • শেষ:{' '}
+                        {new Date(req.last_requested_at).toLocaleDateString()}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleIncrementDemand(req)}
+                        className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white hover:bg-purple-700"
+                        title="আবার একজন কাস্টমার চেয়েছে"
+                      >
+                        <Plus className="h-3.5 w-3.5" />১ জন
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMoveDemandToInventoryForm(req)}
+                        className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-bold text-blue-700 hover:bg-blue-100"
+                      >
+                        Parts-এ যোগ করো
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDemand(req)}
+                        className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ৪. নতুন পার্টস যুক্ত করুন ফর্ম */}
         <form
+          ref={addFormRef}
           onSubmit={handleAddPart}
           className="space-y-3 rounded-xl border border-slate-200 bg-white p-3"
         >
@@ -857,31 +1550,67 @@ export default function Parts() {
           </button>
         </form>
 
-        <div className="flex flex-wrap gap-2">
-          <div className="relative min-w-[200px] flex-1">
-            <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              placeholder="নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক দিয়ে খুঁজুন..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm"
-            />
+        {/* ৫. সার্চ, বাইক মডেল ফিল্টার ও সর্টিং বার */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[200px] flex-1">
+              <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                placeholder="নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক দিয়ে খুঁজুন..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOnlyLowStock((prev) => !prev)}
+              className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                onlyLowStock
+                  ? 'border-amber-600 bg-amber-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-700'
+              }`}
+            >
+              শুধু কম স্টক ({lowStockCount})
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setOnlyLowStock((prev) => !prev)}
-            className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${
-              onlyLowStock
-                ? 'border-amber-600 bg-amber-600 text-white'
-                : 'border-slate-300 bg-white text-slate-700'
-            }`}
-          >
-            শুধু কম স্টক ({lowStockCount})
-          </button>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
+              <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="bg-transparent font-semibold text-slate-700 focus:outline-none"
+              >
+                <option value="recent">সাজান: নতুন আগে</option>
+                <option value="alpha">A → Z (Alphabetically)</option>
+                <option value="model">বাইক মডেল অনুযায়ী</option>
+                <option value="category">একই টাইপ / ক্যাটাগরি পরপর</option>
+                <option value="low_first">কম স্টক আগে</option>
+              </select>
+            </div>
+
+            <select
+              value={selectedModelFilter}
+              onChange={(e) => setSelectedModelFilter(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="ALL">সব বাইক মডেল</option>
+              {uniqueBikeModels
+                .filter((m) => m !== 'ALL')
+                .map((m) => (
+                  <option key={m} value={m}>
+                    মডেল: {m}
+                  </option>
+                ))}
+            </select>
+          </div>
         </div>
 
+        {/* ৬. পার্টস লিস্ট */}
         {loading ? (
           <p className="py-6 text-center text-sm text-slate-500">
             লোড হচ্ছে...
@@ -895,6 +1624,7 @@ export default function Parts() {
             {filteredParts.map((part) => {
               const isLow = part.displayStock <= part.displayMin;
               const isEditing = editingId === part.id;
+              const inWishlist = toOrderList.some((x) => x.partId === part.id);
 
               return (
                 <div
@@ -1126,28 +1856,45 @@ export default function Parts() {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2">
-                    <input
-                      type="number"
-                      min="1"
-                      placeholder="অর্ডার পিস"
-                      value={orderQtyMap[part.id] ?? ''}
-                      onChange={(e) =>
-                        setOrderQtyMap((prev) => ({
-                          ...prev,
-                          [part.id]: e.target.value,
-                        }))
-                      }
-                      className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
-                    />
+                  {/* নিচের অ্যাকশন বার: "অর্ডার লিস্টে রাখো" + সরাসরি "অর্ডার দাও" */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
                     <button
                       type="button"
-                      onClick={() => handlePlaceOrder(part)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                      onClick={() => handleAddToOrderList(part)}
+                      disabled={inWishlist}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
+                        inWishlist
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
                     >
-                      <ShoppingBag className="h-3.5 w-3.5" />
-                      অর্ডার দাও
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
                     </button>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="অর্ডার পিস"
+                        value={orderQtyMap[part.id] ?? ''}
+                        onChange={(e) =>
+                          setOrderQtyMap((prev) => ({
+                            ...prev,
+                            [part.id]: e.target.value,
+                          }))
+                        }
+                        className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handlePlaceOrder(part)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5" />
+                        অর্ডার দাও
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
