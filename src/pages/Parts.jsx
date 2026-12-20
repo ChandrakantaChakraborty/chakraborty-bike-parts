@@ -356,8 +356,6 @@ export default function Parts() {
   const calcCost = Math.round(mrpNum * (1 - buyPctNum / 100));
   const calcRetail = Math.round(mrpNum * (1 - retailPctNum / 100));
   const calcMech = Math.round(mrpNum * (1 - mechPctNum / 100));
-  const calcRetailMargin = Math.round(calcRetail - calcCost);
-  const calcMechMargin = Math.round(calcMech - calcCost);
 
   const retailGap = calcRetail - calcMech;
   const retailBase = retailGap > 0 ? retailGap : Math.max(0, calcRetail - calcCost);
@@ -369,6 +367,9 @@ export default function Parts() {
   const roundedMechDisc = Math.round((mechProfit * mechProfitPctNum) / 100);
   const finalMechDisc = Math.min(roundedMechDisc, mechMaxCapNum);
   const calcMinMech = Math.max(0, Math.round(calcMech - finalMechDisc));
+
+  const calcMinRetailMargin = Math.round(calcMinRetail - calcCost);
+  const calcMinMechMargin = Math.round(calcMinMech - calcCost);
 
   function applySingleCalcValue(field, val) {
     const rounded = String(Math.round(Number(val) || 0));
@@ -1215,7 +1216,7 @@ export default function Parts() {
                     <span className="font-bold text-slate-800">
                       সর্বনিম্ন Retail দাম: ₹{calcMinRetail}{' '}
                       <span className="font-normal text-slate-600">
-                        (Retail লাভ: ₹{calcRetailMargin})
+                        (সর্বনিম্ন লাভ: ₹{calcMinRetailMargin})
                       </span>
                     </span>
                     <button type="button" onClick={() => applySingleCalcValue('min_retail_price', calcMinRetail)} className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100">বসান (Apply)</button>
@@ -1224,7 +1225,7 @@ export default function Parts() {
                     <span className="font-bold text-slate-800">
                       সর্বনিম্ন Mechanic দাম: ₹{calcMinMech}{' '}
                       <span className="font-normal text-slate-600">
-                        (Mechanic লাভ: ₹{calcMechMargin})
+                        (সর্বনিম্ন লাভ: ₹{calcMinMechMargin})
                       </span>
                     </span>
                     <button type="button" onClick={() => applySingleCalcValue('min_mechanic_price', calcMinMech)} className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100">বসান (Apply)</button>
