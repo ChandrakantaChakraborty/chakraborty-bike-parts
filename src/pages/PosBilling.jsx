@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
+import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
 import {
   Camera,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   Trash2,
   X,
   ImagePlus,
+  ShieldCheck,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 
@@ -24,6 +26,10 @@ export default function PosBilling() {
   const [customerPhone, setCustomerPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
   const [paidInput, setPaidInput] = useState('');
+  const [sellOnDue, setSellOnDue] = useState(false);
+  const [adminPinApproved, setAdminPinApproved] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
+
   const [cart, setCart] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState('');
@@ -72,9 +78,7 @@ export default function PosBilling() {
     loadParts();
 
     const handleVisibilityChange = () => {
-      if (document.hidden) {
-        stopScanner();
-      }
+      if (document.hidden) stopScanner();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -88,10 +92,21 @@ export default function PosBilling() {
 
   const getUnitPrice = (part, type = customerType) => {
     if (type === 'mechanic') {
-      const mech = Number(part.mechanic_rate);
+      const mech = Number(part.mechanic_rate ?? part.mechanic_price);
       if (mech > 0) return mech;
     }
-    return Number(part.retail_mrp || 0);
+    return Number(part.retail_mrp ?? part.retail_price ?? 0);
+  };
+
+  const getMinUnitPrice = (part, type = customerType) => {
+    if (type === 'mechanic') {
+      const minMech = Number(part.min_mechanic_price);
+      if (Number.isFinite(minMech) && minMech > 0) return minMech;
+      return getUnitPrice(part, 'mechanic');
+    }
+    const minRet = Number(part.min_retail_price);
+    if (Number.isFinite(minRet) && minRet > 0) return minRet;
+    return getUnitPrice(part, 'retail');
   };
 
   useEffect(() => {
@@ -106,14 +121,20 @@ export default function PosBilling() {
         };
       })
     );
+    setAdminPinApproved(false);
   }, [customerType]);
+
+  // জমা বা কার্ট বদলালে পুরনো PIN অনুমোদন রিসেট
+  useEffect(() => {
+    setAdminPinApproved(false);
+  }, [paidInput, cart.length]);
 
   const addToCart = useCallback(
     (part) => {
       setError('');
       setMessage('');
       const partLabel = part.part_name || 'Part';
-      const available = Number(part.current_stock || 0);
+      const available = Number(part.current_stock ?? part.stock_qty ?? 0);
       if (available <= 0) {
         setError(`"${partLabel}"-এর স্টক নেই (0)।`);
         return;
@@ -139,16 +160,7 @@ export default function PosBilling() {
           };
           return updated;
         }
-
-        return [
-          ...prev,
-          {
-            part,
-            qty: 1,
-            unitPrice,
-            lineTotal: unitPrice,
-          },
-        ];
+        return [...prev, { part, qty: 1, unitPrice, lineTotal: unitPrice }];
       });
     },
     [customerType]
@@ -180,7 +192,6 @@ export default function PosBilling() {
         setSearch(rawCode);
         setMessage(`স্ক্যান হয়েছে: ${rawCode}`);
       }
-
       await stopScanner();
     },
     [parts, addToCart, stopScanner]
@@ -189,46 +200,32 @@ export default function PosBilling() {
   const startScanner = async () => {
     setError('');
     setMessage('');
-
     if (!window.isSecureContext && location.hostname !== 'localhost') {
       setError('ক্যামেরা চালানোর জন্য HTTPS সংযোগ প্রয়োজন।');
       return;
     }
-
     if (!navigator.mediaDevices?.getUserMedia) {
-      setError(
-        'এই ব্রাউজারে লাইভ ক্যামেরা সাপোর্ট নেই। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলুন।'
-      );
+      setError('এই ব্রাউজারে লাইভ ক্যামেরা সাপোর্ট নেই। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলুন।');
       return;
     }
-
     setStartingCamera(true);
     setScanning(true);
-
     await stopSafeScanner(scannerRef.current);
     scannerRef.current = null;
     scanLockRef.current = false;
-
     await new Promise((resolve) => setTimeout(resolve, 160));
     if (!isMountedRef.current) return;
 
     const instance = await startSafeScanner(
       scannerContainerId,
-      (decodedText) => {
-        handleDecodedCode(decodedText);
-      },
+      (decodedText) => handleDecodedCode(decodedText),
       (friendlyError) => {
         if (!isMountedRef.current) return;
         const msg = String(friendlyError || '');
         if (/permission|notallowed/i.test(msg)) {
-          setError(
-            'ক্যামেরা পারমিশন দেওয়া নেই। ব্রাউজার/ফোনের Settings থেকে Camera Allow করুন।'
-          );
+          setError('ক্যামেরা পারমিশন দেওয়া নেই। ব্রাউজার/ফোনের Settings থেকে Camera Allow করুন।');
         } else {
-          setError(
-            msg ||
-              'ক্যামেরা চালু করা যায়নি। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলে স্ক্যান করুন।'
-          );
+          setError(msg || 'ক্যামেরা চালু করা যায়নি। "ছবি" বাটন দিয়ে বারকোডের ছবি তুলে স্ক্যান করুন।');
         }
         setScanning(false);
         setStartingCamera(false);
@@ -239,34 +236,21 @@ export default function PosBilling() {
       await stopSafeScanner(instance);
       return;
     }
-
     scannerRef.current = instance;
     setStartingCamera(false);
-    if (!instance) {
-      setScanning(false);
-    }
+    if (!instance) setScanning(false);
   };
 
   const handlePhotoScan = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
     setError('');
     setMessage('');
-
     try {
       if ('BarcodeDetector' in window) {
         const detector = new window.BarcodeDetector({
-          formats: [
-            'qr_code',
-            'code_128',
-            'code_39',
-            'ean_13',
-            'ean_8',
-            'upc_a',
-            'upc_e',
-          ],
+          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e'],
         });
         const bitmap = await createImageBitmap(file);
         const barcodes = await detector.detect(bitmap);
@@ -275,7 +259,6 @@ export default function PosBilling() {
           return;
         }
       }
-
       const { Html5Qrcode } = await import('html5-qrcode');
       const tempId = 'pos-file-scanner-temp';
       let tempEl = document.getElementById(tempId);
@@ -295,9 +278,7 @@ export default function PosBilling() {
         } catch (_) {}
       }
     } catch (_) {
-      setError(
-        'ছবি থেকে বারকোড পড়া যায়নি। পরিষ্কার আলোয় ছবি তুলুন বা সার্চ বক্সে কোড লিখুন।'
-      );
+      setError('ছবি থেকে বারকোড পড়া যায়নি। পরিষ্কার আলোয় ছবি তুলুন বা সার্চ বক্সে কোড লিখুন।');
     }
   };
 
@@ -310,20 +291,12 @@ export default function PosBilling() {
           const currentQty = Math.max(1, Number(item.qty) || 1);
           const nextQty = currentQty + delta;
           if (nextQty <= 0) return null;
-          const maxStock = Number(item.part.current_stock || 0);
+          const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
           if (nextQty > maxStock) {
-            setError(
-              `"${
-                item.part.part_name || 'Part'
-              }"-এর স্টক ${maxStock} পিসের বেশি নয়।`
-            );
+            setError(`"${item.part.part_name || 'Part'}"-এর স্টক ${maxStock} পিসের বেশি নয়।`);
             return item;
           }
-          return {
-            ...item,
-            qty: nextQty,
-            lineTotal: item.unitPrice * nextQty,
-          };
+          return { ...item, qty: nextQty, lineTotal: item.unitPrice * nextQty };
         })
         .filter(Boolean)
     );
@@ -339,33 +312,18 @@ export default function PosBilling() {
       );
       return;
     }
-
     const parsed = parseInt(rawValue, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return;
-    }
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
 
     setCart((prev) =>
       prev.map((item) => {
         if (item.part.id !== partId) return item;
-        const maxStock = Number(item.part.current_stock || 0);
+        const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
         if (parsed > maxStock) {
-          setError(
-            `"${
-              item.part.part_name || 'Part'
-            }"-এর স্টক ${maxStock} পিসের বেশি নয়।`
-          );
-          return {
-            ...item,
-            qty: maxStock,
-            lineTotal: item.unitPrice * maxStock,
-          };
+          setError(`"${item.part.part_name || 'Part'}"-এর স্টক ${maxStock} পিসের বেশি নয়।`);
+          return { ...item, qty: maxStock, lineTotal: item.unitPrice * maxStock };
         }
-        return {
-          ...item,
-          qty: parsed,
-          lineTotal: item.unitPrice * parsed,
-        };
+        return { ...item, qty: parsed, lineTotal: item.unitPrice * parsed };
       })
     );
   };
@@ -374,63 +332,48 @@ export default function PosBilling() {
     setCart((prev) => prev.filter((item) => item.part.id !== partId));
   };
 
-  const totalAmount = cart.reduce(
-    (sum, item) => sum + Number(item.lineTotal || 0),
-    0
-  );
+  const totalAmount = cart.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
+  const totalMinAllowed = cart.reduce((sum, item) => {
+    const qtyNum = Math.max(1, Number(item.qty) || 1);
+    return sum + getMinUnitPrice(item.part, customerType) * qtyNum;
+  }, 0);
 
   const effectivePaid = (() => {
-    if (paymentMethod === 'due') {
-      const val = Number(paidInput);
-      return Number.isFinite(val) && val >= 0
-        ? Math.min(val, totalAmount)
-        : 0;
-    }
     if (paidInput !== '') {
       const val = Number(paidInput);
       if (Number.isFinite(val) && val >= 0) return val;
     }
-    return totalAmount;
+    return sellOnDue ? 0 : totalAmount;
   })();
 
-  const dueAmount = Math.max(
-    0,
-    Number((totalAmount - effectivePaid).toFixed(2))
-  );
+  const isDueBill = sellOnDue || paymentMethod === 'due';
+  const diffAmount = Math.max(0, Number((totalAmount - effectivePaid).toFixed(2)));
+  const discountAmount = isDueBill ? 0 : diffAmount;
+  const dueAmount = isDueBill ? diffAmount : 0;
 
-  const isDueBill = paymentMethod === 'due' || dueAmount > 0;
+  const isBelowMinPrice =
+    !isDueBill &&
+    cart.length > 0 &&
+    paidInput !== '' &&
+    effectivePaid < totalMinAllowed;
 
   const fetchOldDueInfo = async (nameValue, phoneValue) => {
     const cleanName = String(nameValue || '').trim();
-    const cleanPhone = String(phoneValue || '')
-      .replace(/\D/g, '')
-      .slice(0, 10);
-
-    if (!cleanPhone && cleanName.length < 2) {
-      return null;
-    }
+    const cleanPhone = String(phoneValue || '').replace(/\D/g, '').slice(0, 10);
+    if (!cleanPhone && cleanName.length < 2) return null;
 
     let query = supabase
       .from('bills')
       .select('id, bill_number, customer_name, customer_phone, due_amount')
       .gt('due_amount', 0);
 
-    if (cleanPhone) {
-      query = query.eq('customer_phone', cleanPhone);
-    } else {
-      query = query.ilike('customer_name', `%${cleanName}%`);
-    }
+    if (cleanPhone) query = query.eq('customer_phone', cleanPhone);
+    else query = query.ilike('customer_name', `%${cleanName}%`);
 
     const { data, error: dueErr } = await query;
-    if (dueErr || !data || data.length === 0) {
-      return null;
-    }
+    if (dueErr || !data || data.length === 0) return null;
 
-    const oldDueTotal = data.reduce(
-      (sum, b) => sum + Number(b.due_amount || 0),
-      0
-    );
-
+    const oldDueTotal = data.reduce((sum, b) => sum + Number(b.due_amount || 0), 0);
     const matchedCustomers = [];
     const seen = new Set();
     for (const b of data) {
@@ -442,12 +385,7 @@ export default function PosBilling() {
         matchedCustomers.push({ name, phone });
       }
     }
-
-    return {
-      total: Number(oldDueTotal.toFixed(2)),
-      billsCount: data.length,
-      customers: matchedCustomers,
-    };
+    return { total: Number(oldDueTotal.toFixed(2)), billsCount: data.length, customers: matchedCustomers };
   };
 
   useEffect(() => {
@@ -456,14 +394,12 @@ export default function PosBilling() {
       setCheckingDue(false);
       return;
     }
-
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
     if (!cleanPhone && cleanName.length < 2) {
       setCustomerDueAlert(null);
       return;
     }
-
     let cancelled = false;
     const timer = setTimeout(async () => {
       setCheckingDue(true);
@@ -473,7 +409,6 @@ export default function PosBilling() {
         setCheckingDue(false);
       }
     }, 300);
-
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -490,62 +425,42 @@ export default function PosBilling() {
       return;
     }
 
+    if (isBelowMinPrice && !adminPinApproved) {
+      setError(`এই মূল্যে দেওয়া সম্ভব নয়! সর্বনিম্ন বিক্রয়মূল্য ₹${Math.round(totalMinAllowed)}।`);
+      return;
+    }
+
     const normalizedCart = cart.map((item) => {
       const qtyNum = Math.max(1, parseInt(item.qty, 10) || 1);
-      const maxStock = Number(item.part.current_stock || 0);
+      const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
       const safeQty = maxStock > 0 ? Math.min(qtyNum, maxStock) : qtyNum;
-      return {
-        ...item,
-        qty: safeQty,
-        lineTotal: Number(item.unitPrice || 0) * safeQty,
-      };
+      return { ...item, qty: safeQty, lineTotal: Number(item.unitPrice || 0) * safeQty };
     });
 
-    const finalTotal = normalizedCart.reduce(
-      (sum, item) => sum + Number(item.lineTotal || 0),
-      0
-    );
-
-    const finalPaid = (() => {
-      if (paymentMethod === 'due') {
-        const val = Number(paidInput);
-        return Number.isFinite(val) && val >= 0
-          ? Math.min(val, finalTotal)
-          : 0;
-      }
-      if (paidInput !== '') {
-        const val = Number(paidInput);
-        if (Number.isFinite(val) && val >= 0) return val;
-      }
-      return finalTotal;
-    })();
-
-    const finalDue = Math.max(0, Number((finalTotal - finalPaid).toFixed(2)));
-    const finalIsDueBill = paymentMethod === 'due' || finalDue > 0;
+    const finalTotal = normalizedCart.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
+    const finalPaid = paidInput !== '' ? Math.max(0, Number(paidInput) || 0) : isDueBill ? 0 : finalTotal;
+    const finalDiff = Math.max(0, Number((finalTotal - finalPaid).toFixed(2)));
+    const finalDiscount = isDueBill ? 0 : finalDiff;
+    const finalDue = isDueBill ? finalDiff : 0;
 
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
-    if (finalIsDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
-      setError(
-        'ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।'
-      );
+    if (isDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError('ডিউ বা বাকি বিল হলে সঠিক ১০ ডিজিটের ফোন নম্বর দিন (৬, ৭, ৮ বা ৯ দিয়ে শুরু)।');
       return;
     }
-
-    if (!finalIsDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+    if (!isDueBill && cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       setError('ফোন নম্বর দিলে সঠিক ১০ ডিজিটের নম্বর দিন, নাহলে ফাঁকা রাখুন।');
       return;
     }
 
-    if (finalIsDueBill) {
+    if (isDueBill) {
       const oldDue = await fetchOldDueInfo(cleanName, cleanPhone);
       setCustomerDueAlert(oldDue);
       if (oldDue) {
         const matchedNames =
-          oldDue.customers
-            ?.map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name))
-            .join(', ') ||
+          oldDue.customers?.map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name)).join(', ') ||
           cleanName ||
           cleanPhone;
         const ok = window.confirm(
@@ -569,10 +484,11 @@ export default function PosBilling() {
             customer_type: customerType,
             customer_name: cleanName || null,
             customer_phone: cleanPhone || null,
-            payment_method: paymentMethod,
+            payment_method: isDueBill ? 'due' : paymentMethod,
             total_amount: finalTotal,
             paid_amount: finalPaid,
             due_amount: finalDue,
+            discount_amount: finalDiscount,
             created_by: userId,
           },
         ])
@@ -585,20 +501,13 @@ export default function PosBilling() {
         bill_id: billRow.id,
         part_id: item.part.id,
         part_name: item.part.part_name,
-        sku:
-          item.part.sku ||
-          item.part.part_number ||
-          item.part.barcode ||
-          String(item.part.id),
+        sku: item.part.sku || item.part.part_number || item.part.barcode || String(item.part.id),
         qty: item.qty,
         unit_price: item.unitPrice,
         line_total: item.lineTotal,
       }));
 
-      const { error: itemsError } = await supabase
-        .from('bill_items')
-        .insert(itemsPayload);
-
+      const { error: itemsError } = await supabase.from('bill_items').insert(itemsPayload);
       if (itemsError) throw itemsError;
 
       for (const item of normalizedCart) {
@@ -606,22 +515,24 @@ export default function PosBilling() {
           p_part_id: item.part.id,
           p_qty: item.qty,
         });
-
         if (stockErr) throw stockErr;
       }
 
       await logActivity('CREATE_BILL', {
         entityType: 'bills',
         entityId: billRow.id,
-        description: `Bill ${billNumber} (${customerType.toUpperCase()}, ${paymentMethod.toUpperCase()}) Total: ₹${finalTotal}, Due: ₹${finalDue}`,
+        description: `Bill ${billNumber} (${customerType.toUpperCase()}, ${(isDueBill ? 'DUE' : paymentMethod).toUpperCase()}) Total: ₹${finalTotal}, Discount: ₹${finalDiscount}, Due: ₹${finalDue}${adminPinApproved ? ' [ADMIN PIN APPROVED]' : ''}`,
         metadata: {
           bill_number: billNumber,
           customer_name: cleanName || 'Walk-in Customer',
           customer_phone: cleanPhone || '-',
-          payment_method: paymentMethod,
+          payment_method: isDueBill ? 'due' : paymentMethod,
           total_amount: finalTotal,
           paid_amount: finalPaid,
+          discount_amount: finalDiscount,
           due_amount: finalDue,
+          admin_pin_override: adminPinApproved,
+          created_by: userId,
         },
       });
 
@@ -629,9 +540,11 @@ export default function PosBilling() {
       setCustomerName('');
       setCustomerPhone('');
       setPaidInput('');
+      setSellOnDue(false);
+      setAdminPinApproved(false);
       setCustomerDueAlert(null);
       setMessage(
-        `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${finalTotal}, বাকি: ₹${finalDue}) এবং স্টক আপডেট হয়েছে।`
+        `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${finalTotal}, ছাড়: ₹${finalDiscount}, বাকি: ₹${finalDue})।`
       );
       await loadParts();
     } catch (err) {
@@ -673,8 +586,7 @@ export default function PosBilling() {
           <div className="flex items-center gap-2">
             <Search className="h-5 w-5 text-blue-600" />
             <h2 className="text-base font-bold text-slate-900">
-              পার্টস নির্বাচন (
-              {customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})
+              পার্টস নির্বাচন ({customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})
             </h2>
           </div>
 
@@ -683,9 +595,7 @@ export default function PosBilling() {
               type="button"
               onClick={() => setCustomerType('retail')}
               className={`rounded-md px-3 py-1.5 ${
-                customerType === 'retail'
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : 'text-slate-600'
+                customerType === 'retail' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
               }`}
             >
               Retail
@@ -694,9 +604,7 @@ export default function PosBilling() {
               type="button"
               onClick={() => setCustomerType('mechanic')}
               className={`rounded-md px-3 py-1.5 ${
-                customerType === 'mechanic'
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : 'text-slate-600'
+                customerType === 'mechanic' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
               }`}
             >
               Mechanic
@@ -726,7 +634,6 @@ export default function PosBilling() {
             type="button"
             onClick={() => fileInputRef.current?.click()}
             className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
-            title="ছবি তুলে বারকোড স্ক্যান করুন"
           >
             <ImagePlus className="h-4 w-4 text-emerald-600" />
             ছবি
@@ -757,27 +664,21 @@ export default function PosBilling() {
         {scanning && (
           <div className="mb-3 overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
             {startingCamera && (
-              <p className="py-2 text-center text-xs text-slate-300">
-                ক্যামেরা চালু হচ্ছে...
-              </p>
+              <p className="py-2 text-center text-xs text-slate-300">ক্যামেরা চালু হচ্ছে...</p>
             )}
             <div id={scannerContainerId} className="min-h-[220px] w-full" />
           </div>
         )}
 
         {loadingParts ? (
-          <p className="py-4 text-center text-sm text-slate-500">
-            পার্টস লোড হচ্ছে...
-          </p>
+          <p className="py-4 text-center text-sm text-slate-500">পার্টস লোড হচ্ছে...</p>
         ) : filteredParts.length === 0 ? (
-          <p className="py-4 text-center text-sm text-slate-500">
-            কোনো পার্টস পাওয়া যায়নি।
-          </p>
+          <p className="py-4 text-center text-sm text-slate-500">কোনো পার্টস পাওয়া যায়নি।</p>
         ) : (
           <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
             {filteredParts.map((part) => {
               const rate = getUnitPrice(part, customerType);
-              const outOfStock = Number(part.current_stock || 0) <= 0;
+              const outOfStock = Number(part.current_stock ?? part.stock_qty ?? 0) <= 0;
               return (
                 <div
                   key={part.id}
@@ -785,21 +686,22 @@ export default function PosBilling() {
                 >
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
-                      {part.part_name}
+                      {part.part_name}{' '}
+                      {part.rack_location && (
+                        <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                          {part.rack_location}
+                        </span>
+                      )}
                     </p>
                     <p className="text-xs text-slate-500">
                       Part No:{' '}
-                      <span className="font-mono">
-                        {part.part_number || part.barcode || '-'}
-                      </span>{' '}
-                      • Stock: {part.current_stock}
+                      <span className="font-mono">{part.part_number || part.barcode || '-'}</span> •
+                      Stock: {part.current_stock ?? part.stock_qty ?? 0}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <span className="text-sm font-bold text-slate-900">
-                      ₹{rate}
-                    </span>
+                    <span className="text-sm font-bold text-slate-900">₹{rate}</span>
                     <button
                       type="button"
                       disabled={outOfStock}
@@ -823,9 +725,7 @@ export default function PosBilling() {
       >
         <div className="mb-3 flex items-center gap-2">
           <ShoppingCart className="h-5 w-5 text-blue-600" />
-          <h2 className="text-base font-bold text-slate-900">
-            কার্ট ও বিলিং ({cart.length})
-          </h2>
+          <h2 className="text-base font-bold text-slate-900">কার্ট ও বিলিং ({cart.length})</h2>
         </div>
 
         {cart.length === 0 ? (
@@ -840,14 +740,17 @@ export default function PosBilling() {
                 className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5 text-sm"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold text-slate-900">
-                    {item.part.part_name}
+                  <p className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                    <span className="truncate">{item.part.part_name}</span>
+                    {item.part.rack_location && (
+                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                        {item.part.rack_location}
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-slate-500">
                     ₹{item.unitPrice} × {item.qty || 0} ={' '}
-                    <strong className="text-slate-800">
-                      ₹{item.lineTotal}
-                    </strong>
+                    <strong className="text-slate-800">₹{item.lineTotal}</strong>
                   </p>
                 </div>
 
@@ -863,7 +766,7 @@ export default function PosBilling() {
                     type="number"
                     inputMode="numeric"
                     min="1"
-                    max={Math.max(1, Number(item.part.current_stock || 1))}
+                    max={Math.max(1, Number(item.part.current_stock ?? item.part.stock_qty ?? 1))}
                     value={item.qty}
                     onChange={(e) => setCartQty(item.part.id, e.target.value)}
                     onBlur={() => {
@@ -896,8 +799,7 @@ export default function PosBilling() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ক্রেতা বা মিস্ত্রির নাম{' '}
-              {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
+              ক্রেতা বা মিস্ত্রির নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
             </label>
             <input
               type="text"
@@ -914,8 +816,7 @@ export default function PosBilling() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              ফোন নম্বর{' '}
-              {isDueBill ? '(ডিউ আছে — ১০ ডিজিট আবশ্যক)' : '(ঐচ্ছিক, ১০ ডিজিট)'}
+              ফোন নম্বর {isDueBill ? '(ডিউ আছে — ১০ ডিজিট আবশ্যক)' : '(ঐচ্ছিক, ১০ ডিজিট)'}
             </label>
             <input
               type="tel"
@@ -924,10 +825,7 @@ export default function PosBilling() {
               required={isDueBill}
               placeholder="যেমন: 9830012345"
               value={customerPhone}
-              onChange={(e) => {
-                const onlyDigits = e.target.value.replace(/\D/g, '').slice(0, 10);
-                setCustomerPhone(onlyDigits);
-              }}
+              onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
               className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
                 isDueBill
                   ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
@@ -942,7 +840,10 @@ export default function PosBilling() {
             </label>
             <select
               value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value)}
+              onChange={(e) => {
+                setPaymentMethod(e.target.value);
+                if (e.target.value === 'due') setSellOnDue(true);
+              }}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
             >
               <option value="cash">Cash</option>
@@ -951,27 +852,67 @@ export default function PosBilling() {
             </select>
           </div>
 
-          <div>
+          <div className="space-y-1.5">
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              জমা দেওয়া টাকা (₹) — খালি রাখলে পুরো বিল (₹{totalAmount}) জমা ধরা
-              হবে
+              জমা দেওয়া টাকা (₹) — খালি রাখলে পুরো বিল (₹{totalAmount})
             </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder={`${totalAmount}`}
-              value={paidInput}
-              onChange={(e) => setPaidInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder={`${totalAmount}`}
+                value={paidInput}
+                onChange={(e) => setPaidInput(e.target.value)}
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+              />
+              <div className="shrink-0 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-800">
+                ছাড় (Discount): ₹{discountAmount}
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 pt-0.5 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={sellOnDue}
+                onChange={(e) => {
+                  setSellOnDue(e.target.checked);
+                  if (!e.target.checked && paymentMethod === 'due') {
+                    setPaymentMethod('cash');
+                  }
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600"
+              />
+              বাকিতে বিক্রি (Due হিসেবে রাখুন)
+            </label>
           </div>
         </div>
 
+        {isBelowMinPrice && !adminPinApproved && (
+          <div className="mt-3 space-y-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800">
+            <p className="font-bold">
+              ⚠️ এই মূল্যে দেওয়া সম্ভব নয়! সর্বনিম্ন বিক্রয়মূল্য ₹{Math.round(totalMinAllowed)}।
+              (কাস্টমার বাকি রাখলে নিচের &apos;বাকিতে বিক্রি&apos; বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowPinModal(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Admin PIN দিয়ে অনুমোদন করুন
+            </button>
+          </div>
+        )}
+
+        {isBelowMinPrice && adminPinApproved && (
+          <div className="mt-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+            ✅ Admin PIN দিয়ে এই দামের অনুমোদন দেওয়া হয়েছে।
+          </div>
+        )}
+
         {isDueBill && checkingDue && (
-          <p className="mt-3 text-xs text-slate-500">
-            পুরনো ডিউ যাচাই হচ্ছে...
-          </p>
+          <p className="mt-3 text-xs text-slate-500">পুরনো ডিউ যাচাই হচ্ছে...</p>
         )}
 
         {isDueBill && customerDueAlert && (
@@ -983,10 +924,8 @@ export default function PosBilling() {
                     .map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name))
                     .join(', ')
                 : 'এই কাস্টমারের'}{' '}
-              — আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে (
-              {customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
+              — আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে ({customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
             </p>
-
             {customerDueAlert.customers?.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {customerDueAlert.customers.map((c, idx) => (
@@ -994,9 +933,7 @@ export default function PosBilling() {
                     key={`${c.name}-${c.phone}-${idx}`}
                     type="button"
                     onClick={() => {
-                      if (c.name && c.name !== 'নাম নেই') {
-                        setCustomerName(c.name);
-                      }
+                      if (c.name && c.name !== 'নাম নেই') setCustomerName(c.name);
                       if (c.phone) setCustomerPhone(c.phone);
                     }}
                     className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
@@ -1016,9 +953,11 @@ export default function PosBilling() {
           </div>
           <div className="mt-1 flex justify-between text-slate-700">
             <span>জমা:</span>
-            <span className="font-semibold text-emerald-700">
-              ₹{effectivePaid}
-            </span>
+            <span className="font-semibold text-emerald-700">₹{effectivePaid}</span>
+          </div>
+          <div className="mt-1 flex justify-between text-slate-700">
+            <span>ছাড় (Discount):</span>
+            <span className="font-semibold text-blue-700">₹{discountAmount}</span>
           </div>
           <div className="mt-1 flex justify-between border-t border-slate-200 pt-1.5 text-slate-800">
             <span>বাকি (Due):</span>
@@ -1028,15 +967,25 @@ export default function PosBilling() {
 
         <button
           type="submit"
-          disabled={submitting || cart.length === 0}
+          disabled={submitting || cart.length === 0 || (isBelowMinPrice && !adminPinApproved)}
           className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50 simple-btn-primary"
         >
           <Receipt className="h-4 w-4" />
-          {submitting
-            ? 'বিল সেভ হচ্ছে...'
-            : `বিল সম্পন্ন করুন (₹${totalAmount})`}
+          {submitting ? 'বিল সেভ হচ্ছে...' : `বিল সম্পন্ন করুন (₹${effectivePaid})`}
         </button>
       </form>
+
+      {showPinModal && (
+        <OwnerPasswordModal
+          title="Admin PIN দিয়ে অনুমোদন করুন"
+          description={`সর্বনিম্ন বিক্রয়মূল্য ₹${Math.round(totalMinAllowed)}-এর কমে বিল করার জন্য Owner পাসওয়ার্ড/পিন দিন।`}
+          onConfirm={async () => {
+            setAdminPinApproved(true);
+            setShowPinModal(false);
+          }}
+          onClose={() => setShowPinModal(false)}
+        />
+      )}
     </div>
   );
 }
