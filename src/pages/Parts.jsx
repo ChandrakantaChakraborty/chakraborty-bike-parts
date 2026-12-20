@@ -356,16 +356,19 @@ export default function Parts() {
   const calcCost = Math.round(mrpNum * (1 - buyPctNum / 100));
   const calcRetail = Math.round(mrpNum * (1 - retailPctNum / 100));
   const calcMech = Math.round(mrpNum * (1 - mechPctNum / 100));
-  const calcMargin = Math.round(calcRetail - calcCost);
+  const calcRetailMargin = Math.round(calcRetail - calcCost);
+  const calcMechMargin = Math.round(calcMech - calcCost);
 
   const retailGap = calcRetail - calcMech;
   const retailBase = retailGap > 0 ? retailGap : Math.max(0, calcRetail - calcCost);
-  const retailDisc = Math.min((retailBase * retailGapPctNum) / 100, retailMaxCapNum);
-  const calcMinRetail = Math.max(0, Math.round(calcRetail - retailDisc));
+  const roundedRetailGapDisc = Math.round((retailBase * retailGapPctNum) / 100);
+  const finalRetailDisc = Math.min(roundedRetailGapDisc, retailMaxCapNum);
+  const calcMinRetail = Math.max(0, Math.round(calcRetail - finalRetailDisc));
 
   const mechProfit = Math.max(0, calcMech - calcCost);
-  const mechDisc = Math.min((mechProfit * mechProfitPctNum) / 100, mechMaxCapNum);
-  const calcMinMech = Math.max(0, Math.round(calcMech - mechDisc));
+  const roundedMechDisc = Math.round((mechProfit * mechProfitPctNum) / 100);
+  const finalMechDisc = Math.min(roundedMechDisc, mechMaxCapNum);
+  const calcMinMech = Math.max(0, Math.round(calcMech - finalMechDisc));
 
   function applySingleCalcValue(field, val) {
     const rounded = String(Math.round(Number(val) || 0));
@@ -1209,13 +1212,20 @@ export default function Parts() {
 
                 <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/60 p-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-800">সর্বনিম্ন Retail দাম: ₹{calcMinRetail}</span>
+                    <span className="font-bold text-slate-800">
+                      সর্বনিম্ন Retail দাম: ₹{calcMinRetail}{' '}
+                      <span className="font-normal text-slate-600">
+                        (Retail লাভ: ₹{calcRetailMargin})
+                      </span>
+                    </span>
                     <button type="button" onClick={() => applySingleCalcValue('min_retail_price', calcMinRetail)} className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100">বসান (Apply)</button>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
                       সর্বনিম্ন Mechanic দাম: ₹{calcMinMech}{' '}
-                      <span className="font-normal text-slate-500">(লাভ: ₹{calcMargin})</span>
+                      <span className="font-normal text-slate-600">
+                        (Mechanic লাভ: ₹{calcMechMargin})
+                      </span>
                     </span>
                     <button type="button" onClick={() => applySingleCalcValue('min_mechanic_price', calcMinMech)} className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100">বসান (Apply)</button>
                   </div>
