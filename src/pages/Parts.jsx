@@ -7,8 +7,11 @@ import { BarcodePdfModal } from '../components/BarcodePdfModal';
 import { AppShell } from '../components/layout/AppShell';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
+  Calculator,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   Edit3,
   FileDown,
   Minus,
@@ -132,6 +135,16 @@ export default function Parts() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
+
+  // রেফারেন্স MRP ক্যালকুলেটর (বক্সে অটো বসবে না)
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcMrp, setCalcMrp] = useState('');
+  const [calcBuyPct, setCalcBuyPct] = useState('40');
+  const [calcRetailPct, setCalcRetailPct] = useState('33');
+  const [calcMechPct, setCalcMechPct] = useState('35');
+  const [calcRound, setCalcRound] = useState(true);
+  const [copiedKey, setCopiedKey] = useState('');
+
   const [scanning, setScanning] = useState(false);
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -239,6 +252,16 @@ export default function Parts() {
     scannerRef.current = instance;
     if (!instance) {
       setScanning(false);
+    }
+  }
+
+  async function handleCopyCalc(key, value) {
+    try {
+      await navigator.clipboard?.writeText(String(value));
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1200);
+    } catch {
+      // clipboard বন্ধ থাকলেও শুধু স্ক্রিনে দেখা যাবে
     }
   }
 
@@ -571,6 +594,17 @@ export default function Parts() {
     );
   });
 
+  // ক্যালকুলেটরের হিসাব
+  const mrpNum = Math.max(0, Number(calcMrp) || 0);
+  const buyPctNum = Math.min(100, Math.max(0, Number(calcBuyPct) || 0));
+  const retailPctNum = Math.min(100, Math.max(0, Number(calcRetailPct) || 0));
+  const mechPctNum = Math.min(100, Math.max(0, Number(calcMechPct) || 0));
+  const fmtCalc = (val) => (calcRound ? Math.round(val) : Number(val.toFixed(2)));
+  const calcCost = fmtCalc(mrpNum * (1 - buyPctNum / 100));
+  const calcRetail = fmtCalc(mrpNum * (1 - retailPctNum / 100));
+  const calcMech = fmtCalc(mrpNum * (1 - mechPctNum / 100));
+  const calcMargin = Number((calcRetail - calcCost).toFixed(2));
+
   return (
     <AppShell title="Parts Inventory">
       <div className="space-y-4">
@@ -664,9 +698,20 @@ export default function Parts() {
           onSubmit={handleAddPart}
           className="space-y-3 rounded-xl border border-slate-200 bg-white p-3"
         >
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
-            <PackagePlus className="h-4 w-4 text-blue-600" />
-            <span>নতুন পার্টস যুক্ত করুন</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+              <PackagePlus className="h-4 w-4 text-blue-600" />
+              <span>নতুন পার্টস যুক্ত করুন</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCalcOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
+            >
+              <Calculator className="h-4 w-4" />
+              MRP ক্যালকুলেটর
+            </button>
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1052,7 +1097,15 @@ export default function Parts() {
                         />
                       </div>
 
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCalcOpen(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50"
+                        >
+                          <Calculator className="h-3.5 w-3.5" />
+                          ক্যালকুলেটর
+                        </button>
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
@@ -1116,6 +1169,179 @@ export default function Parts() {
             onConfirm={handleConfirmDeletePart}
             onClose={() => setPartToDelete(null)}
           />
+        )}
+
+        {calcOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+              <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Calculator className="h-5 w-5 text-blue-600" />
+                  <h3 className="text-base font-bold text-slate-900">
+                    MRP ডিসকাউন্ট ক্যালকুলেটর (শুধু হিসাব)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCalcOpen(false)}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-sm">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    MRP (গায়ে লেখা দাম ₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    autoFocus
+                    placeholder="যেমন: 1000"
+                    value={calcMrp}
+                    onChange={(e) => setCalcMrp(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      কেনা ছাড় (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={calcBuyPct}
+                      onChange={(e) => setCalcBuyPct(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      Retail ছাড় (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={calcRetailPct}
+                      onChange={(e) => setCalcRetailPct(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      Mechanic ছাড় (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={calcMechPct}
+                      onChange={(e) => setCalcMechPct(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={calcRound}
+                    onChange={(e) => setCalcRound(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  পূর্ণ সংখ্যায় হিসাব দেখাও (Round figure)
+                </label>
+
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center">
+                  <div className="space-y-1">
+                    <p className="text-[11px] text-slate-500">কেনা দাম</p>
+                    <p className="text-sm font-extrabold text-slate-900">
+                      ₹{calcCost}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCalc('cost', calcCost)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {copiedKey === 'cost' ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedKey === 'cost' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] text-slate-500">Retail দাম</p>
+                    <p className="text-sm font-extrabold text-blue-700">
+                      ₹{calcRetail}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCalc('retail', calcRetail)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {copiedKey === 'retail' ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedKey === 'retail' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] text-slate-500">Mechanic দাম</p>
+                    <p className="text-sm font-extrabold text-emerald-700">
+                      ₹{calcMech}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCalc('mech', calcMech)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {copiedKey === 'mech' ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedKey === 'mech' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-600">
+                  আনুমানিক লাভ (Retail − Cost):{' '}
+                  <strong
+                    className={
+                      calcMargin >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }
+                  >
+                    ₹{calcMargin}
+                  </strong>
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setCalcOpen(false)}
+                  className="w-full rounded-lg bg-slate-900 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  বন্ধ করুন
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </AppShell>
