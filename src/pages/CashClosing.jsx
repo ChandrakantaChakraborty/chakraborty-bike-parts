@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Users,
   Store,
-  RotateCcw,
+  Unlock,
   Eye,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
@@ -25,6 +25,7 @@ export default function CashClosing() {
   const { profile, isOwner } = useAuth();
   const rawRole = String(profile?.role || '').toLowerCase();
 
+  // Strictly Owner-only for Drawer Mode toggle & Final Cash override
   const isStrictOwner = rawRole === 'owner' || Boolean(isOwner);
   const isPrivilegedViewer =
     isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
@@ -45,7 +46,7 @@ export default function CashClosing() {
   const [closingRow, setClosingRow] = useState(null);
 
   const [finalCashInput, setFinalCashInput] = useState('');
-  const [isEditingFinal, setIsEditingFinal] = useState(false);
+  const [ownerOverrideUnlocked, setOwnerOverrideUnlocked] = useState(false);
   const [upiTotal, setUpiTotal] = useState(0);
   const [dueTotal, setDueTotal] = useState(0);
   const [cashBillsTotal, setCashBillsTotal] = useState(0);
@@ -65,7 +66,10 @@ export default function CashClosing() {
           closingRow.closing_cash !== undefined))
   );
 
-  // আগের/পরের দিনের সেভ হওয়া রেকর্ড দেখার জন্য (যেকোনো এডিট ছাড়া)
+  // একবার জমা হয়ে গেলে সাধারণত লক; শুধু Owner আজকের দিনে Unlock করলে এডিট করতে পারবে
+  const finalLocked =
+    !isToday || (isSubmitted && !(isStrictOwner && ownerOverrideUnlocked));
+
   const canViewSummary = isSubmitted || (!isToday && Boolean(closingRow));
 
   const expectedCash = useMemo(() => {
@@ -78,7 +82,13 @@ export default function CashClosing() {
     }
     const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
     return Number((openAmt + Number(cashBillsTotal || 0)).toFixed(2));
-  }, [isToday, closingRow?.expected_cash, closingRow?.opening_cash, openingCashInput, cashBillsTotal]);
+  }, [
+    isToday,
+    closingRow?.expected_cash,
+    closingRow?.opening_cash,
+    openingCashInput,
+    cashBillsTotal,
+  ]);
 
   const fetchClosingForDate = useCallback(
     async (dateVal, activeMode, isPriv, userId) => {
@@ -174,23 +184,22 @@ export default function CashClosing() {
           current.closing_cash !== undefined
         ) {
           setFinalCashInput(String(current.closing_cash));
-          setIsEditingFinal(false);
         } else {
           setFinalCashInput('');
-          setIsEditingFinal(closeDate === todayIso);
         }
       } else {
         setOpeningCashInput('');
         setOpeningLocked(false);
         setFinalCashInput('');
-        setIsEditingFinal(closeDate === todayIso);
       }
+
+      setOwnerOverrideUnlocked(false);
     } catch (err) {
       setError(err?.message || 'ক্যাশ তথ্য লোড করা যায়নি।');
     } finally {
       setLoading(false);
     }
-  }, [profile?.id, closeDate, isPrivilegedViewer, fetchClosingForDate, todayIso]);
+  }, [profile?.id, closeDate, isPrivilegedViewer, fetchClosingForDate]);
 
   useEffect(() => {
     loadCashData();
@@ -199,7 +208,7 @@ export default function CashClosing() {
   const handleDateChange = (nextDate) => {
     setError('');
     setMessage('');
-    setIsEditingFinal(false);
+    setOwnerOverrideUnlocked(false);
     if (!nextDate) return;
     setCloseDate(nextDate);
   };
@@ -304,7 +313,7 @@ export default function CashClosing() {
       }
 
       setOpeningLocked(true);
-      setMessage('Opening Cash সংরক্ষিত হয়েছে।');
+      setMessage('Opening Cash সংরক্ষিত ও লক হয়েছে।');
       await loadCashData();
     } catch (err) {
       setError(err?.message || 'Opening Cash সেভ করা যায়নি।');
@@ -315,7 +324,11 @@ export default function CashClosing() {
 
   const handleSaveFinalCash = async () => {
     if (!isToday) {
-      setError('শুধু আজকের তারিখের Final Cash জমা বা আপডেট করা যাবে।');
+      setError('শুধু আজকের তারিখের Final Cash জমা দেওয়া যাবে।');
+      return;
+    }
+    if (finalLocked) {
+      setError('Final Cash ইতিমধ্যেই জমা ও লক হয়ে গেছে।');
       return;
     }
 
@@ -362,7 +375,7 @@ export default function CashClosing() {
 
       const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
       const computedExpected = Number((openAmt + cashSum).toFixed(2));
-      const wasAlreadySubmitted = isSubmitted;
+      const wasOverride = isSubmitted && isStrictOwner && ownerOverrideUnlocked;
 
       const payload = {
         [dateColName]: todayIso,
@@ -395,13 +408,11 @@ export default function CashClosing() {
         userId: profile?.id,
         userName: currentUserName,
         userRole: profile?.role,
-        actionType: wasAlreadySubmitted
-          ? 'CASH_CLOSING_RESUBMIT'
-          : 'CASH_CLOSING',
+        actionType: wasOverride ? 'CASH_CLOSING_OVERRIDE' : 'CASH_CLOSING',
         entityType: 'cash_closings',
         entityId: closingRow?.id || todayIso,
         description: `${
-          wasAlreadySubmitted ? 'Resubmitted' : 'Submitted'
+          wasOverride ? 'Owner override updated' : 'Submitted'
         } cash closing for ${todayIso} (${drawerMode})`,
         metadata: {
           drawer_mode: drawerMode,
@@ -415,11 +426,11 @@ export default function CashClosing() {
       setCashBillsTotal(Number(cashSum.toFixed(2)));
       setUpiTotal(Number(upiSum.toFixed(2)));
       setDueTotal(Number(dueSum.toFixed(2)));
-      setIsEditingFinal(false);
+      setOwnerOverrideUnlocked(false);
       setMessage(
-        wasAlreadySubmitted
-          ? 'নতুন ফাইনাল ক্যাশ আপডেট হয়েছে। ধন্যবাদ।'
-          : 'ফাইনাল ক্যাশ সংরক্ষিত হয়েছে। ধন্যবাদ।'
+        wasOverride
+          ? 'Owner সংশোধন সেভ ও পুনরায় লক হয়েছে।'
+          : 'ফাইনাল ক্যাশ সংরক্ষিত ও লক হয়েছে। ধন্যবাদ।'
       );
       await loadCashData();
     } catch (err) {
@@ -435,12 +446,14 @@ export default function CashClosing() {
     return Number((counted - expectedCash).toFixed(2));
   }, [canViewSummary, closingRow?.closing_cash, finalCashInput, expectedCash]);
 
-  const displayedDue = !isToday && closingRow?.due_total !== undefined
-    ? Number(closingRow.due_total || 0)
-    : dueTotal;
-  const displayedUpi = !isToday && closingRow?.upi_total !== undefined
-    ? Number(closingRow.upi_total || 0)
-    : upiTotal;
+  const displayedDue =
+    !isToday && closingRow?.due_total !== undefined
+      ? Number(closingRow.due_total || 0)
+      : dueTotal;
+  const displayedUpi =
+    !isToday && closingRow?.upi_total !== undefined
+      ? Number(closingRow.upi_total || 0)
+      : upiTotal;
 
   return (
     <div className="space-y-4 pb-6">
@@ -490,7 +503,8 @@ export default function CashClosing() {
         <div className="flex items-center gap-2 rounded-xl border border-slate-300 bg-slate-100 p-3 text-xs font-semibold text-slate-800">
           <Eye className="h-4 w-4 shrink-0 text-slate-600" />
           <span>
-            {closeDate} তারিখের হিসাব শুধু দেখা যাবে (আজকের তারিখ {todayIso} নয়, তাই কোনো পরিবর্তন বা নতুন এন্ট্রি করা যাবে না)।
+            {closeDate} তারিখের হিসাব শুধু দেখা যাবে (আজকের তারিখ {todayIso}{' '}
+            নয়, তাই কোনো পরিবর্তন বা নতুন এন্ট্রি করা যাবে না)।
           </span>
         </div>
       )}
@@ -549,7 +563,8 @@ export default function CashClosing() {
               </h3>
               {(openingLocked || !isToday) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-                  <Lock className="h-3 w-3" /> {isToday ? 'Locked' : 'Read-only'}
+                  <Lock className="h-3 w-3" />{' '}
+                  {isToday ? 'Locked' : 'Read-only'}
                 </span>
               )}
             </div>
@@ -582,14 +597,19 @@ export default function CashClosing() {
               <h3 className="text-sm font-bold text-slate-900">
                 ২. দিনের শেষে Final Cash আপলোড
               </h3>
-              {isSubmitted && !isEditingFinal && isToday && (
+              {isSubmitted && isToday && isStrictOwner && !ownerOverrideUnlocked && (
                 <button
                   type="button"
-                  onClick={() => setIsEditingFinal(true)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  onClick={() => setOwnerOverrideUnlocked(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" /> পুনরায় জমা দিন
+                  <Unlock className="h-3.5 w-3.5" /> Owner Unlock
                 </button>
+              )}
+              {isSubmitted && !ownerOverrideUnlocked && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-900">
+                  <Lock className="h-3 w-3" /> Locked
+                </span>
               )}
             </div>
 
@@ -598,7 +618,7 @@ export default function CashClosing() {
                 <p className="flex items-center gap-1.5 font-bold">
                   <CheckCircle2 className="h-4 w-4 text-emerald-700" />
                   {isSubmitted
-                    ? `${closeDate} তারিখের ক্যাশ গণনা জমা হয়েছে।`
+                    ? `${closeDate} তারিখের ক্যাশ গণনা জমা ও লক হয়েছে।`
                     : `${closeDate} তারিখের সংরক্ষিত রেকর্ড।`}
                 </p>
                 <p>
@@ -620,7 +640,7 @@ export default function CashClosing() {
               </p>
             )}
 
-            {isEditingFinal && isToday && (
+            {!finalLocked && (
               <div className="flex gap-2">
                 <input
                   type="number"
@@ -639,7 +659,7 @@ export default function CashClosing() {
                   {savingClosing
                     ? 'সেভ...'
                     : isSubmitted
-                    ? 'আপডেট করুন'
+                    ? 'Override সেভ'
                     : 'জমা দিন'}
                 </button>
               </div>
