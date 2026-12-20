@@ -123,26 +123,30 @@ export default function Parts() {
   const canDeleteAsOwner = isStrictlyOwner(profile);
 
   const [parts, setParts] = useState([]);
-  const [toOrderList, setToOrderList] = useState([]); // status: 'to_order'
+  const [toOrderList, setToOrderList] = useState([]);
   const [toOrderQtyMap, setToOrderQtyMap] = useState({});
-  const [pendingOrders, setPendingOrders] = useState([]); // status: 'pending'
+  const [pendingOrders, setPendingOrders] = useState([]);
   const [orderQtyMap, setOrderQtyMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
 
+  // ছোট বাটন দিয়ে খোলার টগলগুলো (ডিফল্ট বন্ধ)
+  const [showToOrderSection, setShowToOrderSection] = useState(false);
+  const [showPendingSection, setShowPendingSection] = useState(false);
+  const [showDemandSection, setShowDemandSection] = useState(false);
+
   // ফিল্টার ও সর্টিং
   const [onlyLowStock, setOnlyLowStock] = useState(false);
-  const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'alpha' | 'model' | 'category' | 'low_first'
+  const [sortBy, setSortBy] = useState('recent');
   const [selectedModelFilter, setSelectedModelFilter] = useState('ALL');
 
-  // দোকানে নেই এমন পার্টসের কাস্টমার চাহিদা
+  // কাস্টমার ডিমান্ড
   const [demandRequests, setDemandRequests] = useState([]);
   const [demandLogs, setDemandLogs] = useState([]);
   const [demandName, setDemandName] = useState('');
   const [demandModel, setDemandModel] = useState('');
   const [demandNote, setDemandNote] = useState('');
-  const [demandRange, setDemandRange] = useState('all'); // '7d' | '1m' | '1y' | 'all'
-  const [demandSort, setDemandSort] = useState('most'); // 'most' | 'newest'
-  const [showDemandSection, setShowDemandSection] = useState(false);
+  const [demandRange, setDemandRange] = useState('all');
+  const [demandSort, setDemandSort] = useState('most');
 
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState(EMPTY_FORM);
@@ -194,7 +198,7 @@ export default function Parts() {
       supabase
         .from('stock_orders')
         .select('*, parts(name, part_name, bike_model, brand, stock_qty, current_stock)')
-        .in('status', ['to_order', 'pending'])
+        .in('status', ['wishlist', 'to_order', 'pending'])
         .order('created_at', { ascending: false }),
       supabase
         .from('customer_part_requests')
@@ -224,7 +228,14 @@ export default function Parts() {
         const partName =
           row.parts?.part_name || row.parts?.name || 'Unknown Part';
         const bikeModel = row.parts?.bike_model || 'Universal';
-        if (row.status === 'to_order') {
+        const isWishlistRow =
+          row.status === 'wishlist' ||
+          row.status === 'to_order' ||
+          (row.status === 'pending' &&
+            Number(row.ordered_qty || 0) <= 0 &&
+            row.notes === 'wishlist');
+
+        if (isWishlistRow) {
           wishlist.push({
             orderId: row.id,
             partId: row.part_id,
@@ -460,7 +471,6 @@ export default function Parts() {
     await logActivity('ADJUST_STOCK', `${partLabel}: ${currentQty} -> ${nextQty}`);
   }
 
-  // ১. "অর্ডার দিতে হবে" লিস্টে যুক্ত করা (লাইভ স্টক দেখাবে)
   async function handleAddToOrderList(part) {
     setError('');
     setMessage('');
@@ -471,31 +481,49 @@ export default function Parts() {
       return;
     }
 
-    const { data, error: insErr } = await supabase
+    // SQL-এ wishlist/to_order না থাকলে pending + ordered_qty:0 fallback
+    let res = await supabase
       .from('stock_orders')
       .insert([
         {
           part_id: part.id,
           ordered_qty: 0,
           received_qty: 0,
-          status: 'to_order',
+          status: 'wishlist',
+          notes: 'wishlist',
         },
       ])
       .select()
       .single();
 
-    if (insErr) {
-      setError(insErr.message);
+    if (res.error && String(res.error.message).includes('stock_orders_status_check')) {
+      res = await supabase
+        .from('stock_orders')
+        .insert([
+          {
+            part_id: part.id,
+            ordered_qty: 0,
+            received_qty: 0,
+            status: 'pending',
+            notes: 'wishlist',
+          },
+        ])
+        .select()
+        .single();
+    }
+
+    if (res.error) {
+      setError(res.error.message);
       return;
     }
 
     setToOrderList((prev) => [
       {
-        orderId: data.id,
+        orderId: res.data.id,
         partId: part.id,
         name: part.displayName,
         bikeModel: part.displayModel,
-        createdAt: data.created_at,
+        createdAt: res.data.created_at,
       },
       ...prev,
     ]);
@@ -516,7 +544,6 @@ export default function Parts() {
     setToOrderList((prev) => prev.filter((x) => x.orderId !== item.orderId));
   }
 
-  // To-Order লিস্ট থেকে সংখ্যা বসিয়ে আসল Order লিস্টে পাঠানো
   async function handleMoveWishlistToOrder(item) {
     const qty = Number(toOrderQtyMap[item.orderId] || 0);
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -533,6 +560,7 @@ export default function Parts() {
         ordered_qty: qty,
         received_qty: 0,
         status: 'pending',
+        notes: null,
         created_at: new Date().toISOString(),
       })
       .eq('id', item.orderId);
@@ -562,7 +590,6 @@ export default function Parts() {
     await logActivity('PLACE_ORDER', `Ordered ${qty} pcs of ${item.name}`);
   }
 
-  // সরাসরি কার্ড থেকে সংখ্যা বসিয়ে অর্ডার দেওয়া
   async function handlePlaceOrder(part) {
     const qty = Number(orderQtyMap[part.id] || 0);
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -610,7 +637,6 @@ export default function Parts() {
     await logActivity('PLACE_ORDER', `Ordered ${qty} pcs of ${partLabel}`);
   }
 
-  // পার্শিয়াল বা সম্পূর্ণ ডেলিভারি রিসিভ কনফার্ম
   async function handleConfirmReceived(orderItem) {
     const arrivedNow = Number(receiveQtyMap[orderItem.orderId] ?? 0);
     if (!Number.isFinite(arrivedNow) || arrivedNow <= 0) {
@@ -641,35 +667,36 @@ export default function Parts() {
         ? 'low_stock'
         : 'in_stock';
 
-    const { error: stockErr } = await supabase
-      .from('parts')
-      .update({
-        stock_qty: nextStock,
-        current_stock: nextStock,
-        restock_status: nextStatus,
-      })
-      .eq('id', currentPart.id);
-
-    if (stockErr) {
-      setError(stockErr.message);
-      return;
-    }
-
     const totalReceived = Number(orderItem.receivedQty || 0) + arrivedNow;
     const remaining = Math.max(0, Number(orderItem.orderedQty || 0) - totalReceived);
     const isFullyDone = remaining === 0;
 
-    const { error: orderUpdateErr } = await supabase
-      .from('stock_orders')
-      .update({
-        status: isFullyDone ? 'received' : 'pending',
-        received_qty: totalReceived,
-        received_at: new Date().toISOString(),
-      })
-      .eq('id', orderItem.orderId);
+    try {
+      const { error: stockErr } = await supabase
+        .from('parts')
+        .update({
+          stock_qty: nextStock,
+          current_stock: nextStock,
+          restock_status: nextStatus,
+        })
+        .eq('id', currentPart.id);
+      if (stockErr) throw stockErr;
 
-    if (orderUpdateErr) {
-      setError(orderUpdateErr.message);
+      const { error: orderUpdateErr } = await supabase
+        .from('stock_orders')
+        .update({
+          status: isFullyDone ? 'received' : 'pending',
+          received_qty: totalReceived,
+          received_at: new Date().toISOString(),
+        })
+        .eq('id', orderItem.orderId);
+      if (orderUpdateErr) throw orderUpdateErr;
+    } catch (err) {
+      setError(
+        err?.message === 'Failed to fetch'
+          ? 'নেটওয়ার্ক বা Supabase কানেকশন আটকেছে—একটু পর আবার মাল এসেছে চাপো।'
+          : err?.message || 'রিসিভ কনফার্ম করা যায়নি।'
+      );
       return;
     }
 
@@ -721,7 +748,6 @@ export default function Parts() {
     );
   }
 
-  // ভুল অর্ডার বা বাকি থাকা অংশ ক্যানসেল করে জায়গা ফাঁকা করা
   async function handleCancelOrderRow(orderItem) {
     const ok = window.confirm(
       `"${orderItem.name}"-এর বাকি অর্ডার ক্যানসেল করে তালিকা থেকে সরাবেন? (আগে যেটুকু স্টকে যোগ হয়েছে তা থাকবে)`
@@ -747,7 +773,6 @@ export default function Parts() {
     setMessage(`"${orderItem.name}" অর্ডার লিস্ট থেকে ফাঁকা করা হয়েছে।`);
   }
 
-  // কাস্টমার ডিমান্ড (দোকানে নেই এমন পার্টস)
   async function handleAddDemandRequest(e) {
     e.preventDefault();
     const cleanName = demandName.trim();
@@ -927,7 +952,6 @@ export default function Parts() {
     [parts]
   );
 
-  // লাইভ স্টক ম্যাপ (To-Order লিস্টে সবসময় বর্তমান স্টক দেখানোর জন্য)
   const liveStockByPartId = useMemo(() => {
     const map = {};
     normalizedParts.forEach((p) => {
@@ -936,12 +960,18 @@ export default function Parts() {
     return map;
   }, [normalizedParts]);
 
+  // hero / Hero ডুপ্লিকেট একসাথে মিশিয়ে নতুন মডেল অটো নেওয়া
   const uniqueBikeModels = useMemo(() => {
-    const set = new Set();
+    const map = new Map();
     normalizedParts.forEach((p) => {
-      if (p.displayModel) set.add(p.displayModel);
+      const raw = String(p.displayModel || '').trim();
+      if (!raw) return;
+      const key = raw.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, raw.charAt(0).toUpperCase() + raw.slice(1));
+      }
     });
-    return ['ALL', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+    return ['ALL', ...Array.from(map.values()).sort((a, b) => a.localeCompare(b))];
   }, [normalizedParts]);
 
   const lowStockCount = normalizedParts.filter(
@@ -982,7 +1012,6 @@ export default function Parts() {
           a.displayName.localeCompare(b.displayName)
       );
     } else if (sortBy === 'category') {
-      // একই টাইপ/নামের জিনিস পরপর সাজানো
       sorted.sort(
         (a, b) =>
           a.displayCategory.localeCompare(b.displayCategory) ||
@@ -992,15 +1021,8 @@ export default function Parts() {
       sorted.sort((a, b) => a.displayStock - b.displayStock);
     }
     return sorted;
-  }, [
-    normalizedParts,
-    onlyLowStock,
-    selectedModelFilter,
-    search,
-    sortBy,
-  ]);
+  }, [normalizedParts, onlyLowStock, selectedModelFilter, search, sortBy]);
 
-  // কাস্টমার ডিমান্ড ফিল্টার ও সর্টিং (৭ দিন / ১ মাস / ১ বছর / All Time)
   const filteredDemands = useMemo(() => {
     const now = Date.now();
     const rangeMsMap = {
@@ -1050,7 +1072,6 @@ export default function Parts() {
     return enriched;
   }, [demandRequests, demandLogs, demandRange, demandSort]);
 
-  // ক্যালকুলেটরের হিসাব
   const mrpNum = Math.max(0, Number(calcMrp) || 0);
   const buyPctNum = Math.min(100, Math.max(0, Number(calcBuyPct) || 0));
   const retailPctNum = Math.min(100, Math.max(0, Number(calcRetailPct) || 0));
@@ -1080,12 +1101,43 @@ export default function Parts() {
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
+              onClick={() => setShowToOrderSection((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                showToOrderSection
+                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+              }`}
+            >
+              <ClipboardList className="h-4 w-4" />
+              অর্ডার দিতে হবে ({toOrderList.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowPendingSection((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                showPendingSection
+                  ? 'border-amber-600 bg-amber-600 text-white'
+                  : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              <PackageCheck className="h-4 w-4" />
+              অর্ডার দেওয়া মাল ({pendingOrders.length})
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowDemandSection((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-bold text-purple-800 hover:bg-purple-100"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                showDemandSection
+                  ? 'border-purple-700 bg-purple-700 text-white'
+                  : 'border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
+              }`}
             >
               <Flame className="h-4 w-4" />
               কাস্টমার ডিমান্ড ({demandRequests.length})
             </button>
+
             <button
               type="button"
               onClick={() => setShowBarcodeModal(true)}
@@ -1109,143 +1161,174 @@ export default function Parts() {
           </div>
         )}
 
-        {/* ১. "অর্ডার দিতে হবে" লিস্ট (লাইভ বর্তমান স্টক সহ) */}
-        {toOrderList.length > 0 && (
+        {/* ১. ছোট বাটনে ক্লিক করলে খুলবে: "অর্ডার দিতে হবে" লিস্ট */}
+        {showToOrderSection && (
           <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
-              <ClipboardList className="h-4 w-4 text-indigo-700" />
-              <span>
-                অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
+                <ClipboardList className="h-4 w-4 text-indigo-700" />
+                <span>
+                  অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowToOrderSection(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            {toOrderList.map((item) => {
-              const liveStock = liveStockByPartId[item.partId] ?? 0;
-              return (
+            {toOrderList.length === 0 ? (
+              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+                লিস্টে কোনো আইটেম নেই।
+              </p>
+            ) : (
+              toOrderList.map((item) => {
+                const liveStock = liveStockByPartId[item.partId] ?? 0;
+                return (
+                  <div
+                    key={item.orderId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {item.name}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        মডেল: {item.bikeModel} •{' '}
+                        <strong
+                          className={
+                            liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
+                          }
+                        >
+                          এখন দোকানে লাইভ স্টক: {liveStock} পিস
+                        </strong>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="কত পিস?"
+                        value={toOrderQtyMap[item.orderId] ?? ''}
+                        onChange={(e) =>
+                          setToOrderQtyMap((prev) => ({
+                            ...prev,
+                            [item.orderId]: e.target.value,
+                          }))
+                        }
+                        className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleMoveWishlistToOrder(item)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5" />
+                        অর্ডার দাও
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFromToOrderList(item)}
+                        className="rounded-lg border border-slate-300 p-1.5 text-slate-500 hover:bg-slate-100"
+                        title="লিস্ট থেকে সরাও"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* ২. ছোট বাটনে ক্লিক করলে খুলবে: অর্ডার দেওয়া মাল */}
+        {showPendingSection && (
+          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                <PackageCheck className="h-4 w-4 text-amber-700" />
+                <span>
+                  অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPendingSection(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {pendingOrders.length === 0 ? (
+              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+                কোনো পেন্ডিং অর্ডার নেই।
+              </p>
+            ) : (
+              pendingOrders.map((orderItem) => (
                 <div
-                  key={item.orderId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5"
+                  key={orderItem.orderId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5"
                 >
                   <div>
                     <p className="text-sm font-bold text-slate-900">
-                      {item.name}
+                      {orderItem.name}
                     </p>
                     <p className="text-xs text-slate-600">
-                      মডেল: {item.bikeModel} •{' '}
-                      <strong
-                        className={
-                          liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
-                        }
-                      >
-                        এখন দোকানে লাইভ স্টক: {liveStock} পিস
-                      </strong>
+                      মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> পিস •
+                      আগে এসেছে: <strong>{orderItem.receivedQty}</strong> •{' '}
+                      <span className="font-bold text-amber-800">
+                        বাকি: {orderItem.remainingQty} পিস
+                      </span>
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="number"
                       min="1"
-                      placeholder="কত পিস?"
-                      value={toOrderQtyMap[item.orderId] ?? ''}
+                      value={
+                        receiveQtyMap[orderItem.orderId] ??
+                        orderItem.remainingQty
+                      }
                       onChange={(e) =>
-                        setToOrderQtyMap((prev) => ({
+                        setReceiveQtyMap((prev) => ({
                           ...prev,
-                          [item.orderId]: e.target.value,
+                          [orderItem.orderId]: e.target.value,
                         }))
                       }
-                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold"
                     />
                     <button
                       type="button"
-                      onClick={() => handleMoveWishlistToOrder(item)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                      onClick={() => handleConfirmReceived(orderItem)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                     >
-                      <ShoppingBag className="h-3.5 w-3.5" />
-                      অর্ডার দাও
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      মাল এসেছে
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRemoveFromToOrderList(item)}
-                      className="rounded-lg border border-slate-300 p-1.5 text-slate-500 hover:bg-slate-100"
-                      title="লিস্ট থেকে সরাও"
+                      onClick={() => handleCancelOrderRow(orderItem)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                      title="ভুল অর্ডার বা বাকিটা বাতিল করে জায়গা ফাঁকা করো"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <XCircle className="h-3.5 w-3.5" />
+                      Cancel
                     </button>
                   </div>
                 </div>
-              );
-            })}
+              ))
+            )}
           </div>
         )}
 
-        {/* ২. অর্ডার দেওয়া মাল — এলে কনফার্ম / বাকি সেভ / ক্যানসেল */}
-        {pendingOrders.length > 0 && (
-          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
-              <PackageCheck className="h-4 w-4 text-amber-700" />
-              <span>
-                অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})
-              </span>
-            </div>
-
-            {pendingOrders.map((orderItem) => (
-              <div
-                key={orderItem.orderId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5"
-              >
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    {orderItem.name}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> পিস •
-                    আগে এসেছে: <strong>{orderItem.receivedQty}</strong> •{' '}
-                    <span className="font-bold text-amber-800">
-                      বাকি: {orderItem.remainingQty} পিস
-                    </span>
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="1"
-                    value={
-                      receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty
-                    }
-                    onChange={(e) =>
-                      setReceiveQtyMap((prev) => ({
-                        ...prev,
-                        [orderItem.orderId]: e.target.value,
-                      }))
-                    }
-                    className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleConfirmReceived(orderItem)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    মাল এসেছে
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCancelOrderRow(orderItem)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                    title="ভুল অর্ডার বা বাকিটা বাতিল করে জায়গা ফাঁকা করো"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* ৩. দোকানে নেই এমন পার্টসের কাস্টমার চাহিদা সেকশন */}
+        {/* ৩. কাস্টমার ডিমান্ড সেকশন */}
         {showDemandSection && (
           <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1295,7 +1378,6 @@ export default function Parts() {
               </button>
             </form>
 
-            {/* সময় ও সর্ট ফিল্টার */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap gap-1">
                 {[
@@ -1359,7 +1441,6 @@ export default function Parts() {
                         type="button"
                         onClick={() => handleIncrementDemand(req)}
                         className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white hover:bg-purple-700"
-                        title="আবার একজন কাস্টমার চেয়েছে"
                       >
                         <Plus className="h-3.5 w-3.5" />১ জন
                       </button>
@@ -1856,7 +1937,6 @@ export default function Parts() {
                     </div>
                   )}
 
-                  {/* নিচের অ্যাকশন বার: "অর্ডার লিস্টে রাখো" + সরাসরি "অর্ডার দাও" */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
                     <button
                       type="button"
