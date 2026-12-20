@@ -29,6 +29,7 @@ export default function CashClosing() {
     isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
 
   const [closeDate, setCloseDate] = useState(todayIsoLocal());
+  const [dateColName, setDateColName] = useState('close_date');
   const [drawerMode, setDrawerMode] = useState('separate'); // 'separate' | 'shared'
   const [modeSaving, setModeSaving] = useState(false);
 
@@ -52,7 +53,8 @@ export default function CashClosing() {
       (closingRow.status === 'submitted' ||
         closingRow.status === 'closed' ||
         closingRow.closed_at ||
-        closingRow.closing_cash !== null && closingRow.closing_cash !== undefined)
+        (closingRow.closing_cash !== null &&
+          closingRow.closing_cash !== undefined))
   );
 
   const expectedCash = useMemo(() => {
@@ -60,13 +62,34 @@ export default function CashClosing() {
     return Number((openAmt + Number(cashBillsTotal || 0)).toFixed(2));
   }, [openingCashInput, closingRow?.opening_cash, cashBillsTotal]);
 
+  const fetchClosingForDate = useCallback(async (dateVal, activeMode, isPriv, userId) => {
+    const candidates = ['close_date', 'closing_date', 'shift_date'];
+    for (const col of candidates) {
+      let q = supabase.from('cash_closings').select('*').eq(col, dateVal);
+      if (activeMode === 'separate' && !isPriv) {
+        q = q.eq('user_id', userId);
+      }
+      const { data, error: qErr } = await q
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (!qErr) {
+        return { row: data?.[0] || null, colName: col };
+      }
+      const msg = String(qErr.message || '').toLowerCase();
+      if (!msg.includes('does not exist') && !msg.includes('schema cache')) {
+        throw qErr;
+      }
+    }
+    return { row: null, colName: 'close_date' };
+  }, []);
+
   const loadCashData = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
     setError('');
 
     try {
-      // 1. Drawer mode for the date (fallback to 'separate' if column/table not yet present)
       const { data: shiftRow } = await supabase
         .from('shop_shifts')
         .select('id, shift_date, drawer_mode')
@@ -77,7 +100,6 @@ export default function CashClosing() {
         shiftRow?.drawer_mode === 'shared' ? 'shared' : 'separate';
       setDrawerMode(activeMode);
 
-      // 2. Bills for the selected date
       const fromIso = `${closeDate}T00:00:00`;
       const toIso = `${closeDate}T23:59:59.999`;
 
@@ -111,23 +133,13 @@ export default function CashClosing() {
       setUpiTotal(Number(upiSum.toFixed(2)));
       setDueTotal(Number(dueSum.toFixed(2)));
 
-      // 3. Cash closing row
-      let closingQuery = supabase
-        .from('cash_closings')
-        .select('*')
-        .eq('close_date', closeDate);
-
-      if (activeMode === 'separate' && !isPrivilegedViewer) {
-        closingQuery = closingQuery.eq('user_id', profile.id);
-      }
-
-      const { data: closingRows, error: closeErr } = await closingQuery
-        .order('created_at', { ascending: false })
-        .limit(1);
-
-      if (closeErr) throw closeErr;
-
-      const current = closingRows?.[0] || null;
+      const { row: current, colName } = await fetchClosingForDate(
+        closeDate,
+        activeMode,
+        isPrivilegedViewer,
+        profile.id
+      );
+      setDateColName(colName);
       setClosingRow(current);
 
       if (current) {
@@ -152,7 +164,7 @@ export default function CashClosing() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.id, closeDate, isPrivilegedViewer]);
+  }, [profile?.id, closeDate, isPrivilegedViewer, fetchClosingForDate]);
 
   useEffect(() => {
     loadCashData();
@@ -194,7 +206,7 @@ export default function CashClosing() {
   const handleSaveOpeningCash = async () => {
     if (openingLocked) return;
     const amt = Number(openingCashInput);
-    if (!Number.isFinite(amt) || amt < 0) {
+    if (openingCashInput === '' || !Number.isFinite(amt) || amt < 0) {
       setError('সঠিক Opening Cash লিখুন।');
       return;
     }
@@ -205,7 +217,7 @@ export default function CashClosing() {
 
     try {
       const payload = {
-        close_date: closeDate,
+        [dateColName]: closeDate,
         user_id: profile?.id,
         opening_cash: amt,
         opening_locked: true,
@@ -248,9 +260,9 @@ export default function CashClosing() {
 
     try {
       const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
-      // NOTE: cash_difference is a generated column in DB; do NOT send it in update/insert
+      // NOTE: cash_difference is a generated column in DB; do NOT send it
       const payload = {
-        close_date: closeDate,
+        [dateColName]: closeDate,
         user_id: closingRow?.user_id || profile?.id,
         opening_cash: openAmt,
         closing_cash: counted,
@@ -394,7 +406,6 @@ export default function CashClosing() {
             </div>
           </div>
 
-          {/* 1. Opening Cash */}
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
@@ -431,7 +442,6 @@ export default function CashClosing() {
             </div>
           </div>
 
-          {/* 2. Blind Final Cash Count */}
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
             <h3 className="text-sm font-bold text-slate-900">
               ২. দিনের শেষে Final Cash আপলোড
