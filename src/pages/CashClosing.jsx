@@ -9,6 +9,7 @@ import {
   Users,
   Store,
   RotateCcw,
+  Eye,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
 
@@ -64,10 +65,20 @@ export default function CashClosing() {
           closingRow.closing_cash !== undefined))
   );
 
+  // আগের/পরের দিনের সেভ হওয়া রেকর্ড দেখার জন্য (যেকোনো এডিট ছাড়া)
+  const canViewSummary = isSubmitted || (!isToday && Boolean(closingRow));
+
   const expectedCash = useMemo(() => {
+    if (
+      !isToday &&
+      closingRow?.expected_cash !== null &&
+      closingRow?.expected_cash !== undefined
+    ) {
+      return Number(closingRow.expected_cash);
+    }
     const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
     return Number((openAmt + Number(cashBillsTotal || 0)).toFixed(2));
-  }, [openingCashInput, closingRow?.opening_cash, cashBillsTotal]);
+  }, [isToday, closingRow?.expected_cash, closingRow?.opening_cash, openingCashInput, cashBillsTotal]);
 
   const fetchClosingForDate = useCallback(
     async (dateVal, activeMode, isPriv, userId) => {
@@ -166,20 +177,20 @@ export default function CashClosing() {
           setIsEditingFinal(false);
         } else {
           setFinalCashInput('');
-          setIsEditingFinal(true);
+          setIsEditingFinal(closeDate === todayIso);
         }
       } else {
         setOpeningCashInput('');
         setOpeningLocked(false);
         setFinalCashInput('');
-        setIsEditingFinal(true);
+        setIsEditingFinal(closeDate === todayIso);
       }
     } catch (err) {
       setError(err?.message || 'ক্যাশ তথ্য লোড করা যায়নি।');
     } finally {
       setLoading(false);
     }
-  }, [profile?.id, closeDate, isPrivilegedViewer, fetchClosingForDate]);
+  }, [profile?.id, closeDate, isPrivilegedViewer, fetchClosingForDate, todayIso]);
 
   useEffect(() => {
     loadCashData();
@@ -188,17 +199,8 @@ export default function CashClosing() {
   const handleDateChange = (nextDate) => {
     setError('');
     setMessage('');
+    setIsEditingFinal(false);
     if (!nextDate) return;
-    if (nextDate < todayIso) {
-      setCloseDate(todayIso);
-      setError('আগের দিনের ক্যাশ হিসাব সেট বা পরিবর্তন করা যাবে না।');
-      return;
-    }
-    if (nextDate > todayIso) {
-      setCloseDate(todayIso);
-      setError('পরের দিনের ক্যাশ হিসাব আগে থেকে করা যাবে না।');
-      return;
-    }
     setCloseDate(nextDate);
   };
 
@@ -428,10 +430,17 @@ export default function CashClosing() {
   };
 
   const diffAfterSubmit = useMemo(() => {
-    if (!isSubmitted) return 0;
+    if (!canViewSummary) return 0;
     const counted = Number(closingRow?.closing_cash ?? finalCashInput ?? 0);
     return Number((counted - expectedCash).toFixed(2));
-  }, [isSubmitted, closingRow?.closing_cash, finalCashInput, expectedCash]);
+  }, [canViewSummary, closingRow?.closing_cash, finalCashInput, expectedCash]);
+
+  const displayedDue = !isToday && closingRow?.due_total !== undefined
+    ? Number(closingRow.due_total || 0)
+    : dueTotal;
+  const displayedUpi = !isToday && closingRow?.upi_total !== undefined
+    ? Number(closingRow.upi_total || 0)
+    : upiTotal;
 
   return (
     <div className="space-y-4 pb-6">
@@ -462,8 +471,6 @@ export default function CashClosing() {
 
           <input
             type="date"
-            min={todayIso}
-            max={todayIso}
             value={closeDate}
             onChange={(e) => handleDateChange(e.target.value)}
             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
@@ -480,10 +487,10 @@ export default function CashClosing() {
       </div>
 
       {!isToday && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
-          <Lock className="h-4 w-4 shrink-0" />
+        <div className="flex items-center gap-2 rounded-xl border border-slate-300 bg-slate-100 p-3 text-xs font-semibold text-slate-800">
+          <Eye className="h-4 w-4 shrink-0 text-slate-600" />
           <span>
-            শুধু আজকের ({todayIso}) হিসাবই সেভ বা আপডেট করা যাবে।
+            {closeDate} তারিখের হিসাব শুধু দেখা যাবে (আজকের তারিখ {todayIso} নয়, তাই কোনো পরিবর্তন বা নতুন এন্ট্রি করা যাবে না)।
           </span>
         </div>
       )}
@@ -505,7 +512,7 @@ export default function CashClosing() {
         </p>
       ) : (
         <>
-          {isSubmitted && (
+          {canViewSummary && (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="rounded-xl border border-slate-200 bg-white p-3">
                 <p className="text-xs text-slate-500">Opening Cash</p>
@@ -522,7 +529,7 @@ export default function CashClosing() {
               <div className="rounded-xl border border-slate-200 bg-white p-3">
                 <p className="text-xs text-slate-500">Due (বাকি)</p>
                 <p className="text-base font-extrabold text-rose-600">
-                  ₹{dueTotal.toFixed(0)}
+                  ₹{displayedDue.toFixed(0)}
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -540,9 +547,9 @@ export default function CashClosing() {
                 <Wallet className="h-4 w-4 text-blue-600" />
                 ১. দোকান খোলার Opening Cash
               </h3>
-              {openingLocked && (
+              {(openingLocked || !isToday) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-                  <Lock className="h-3 w-3" /> Locked
+                  <Lock className="h-3 w-3" /> {isToday ? 'Locked' : 'Read-only'}
                 </span>
               )}
             </div>
@@ -586,17 +593,19 @@ export default function CashClosing() {
               )}
             </div>
 
-            {isSubmitted ? (
+            {canViewSummary ? (
               <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
                 <p className="flex items-center gap-1.5 font-bold">
                   <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                  আজকের ক্যাশ গণনা জমা হয়েছে।
+                  {isSubmitted
+                    ? `${closeDate} তারিখের ক্যাশ গণনা জমা হয়েছে।`
+                    : `${closeDate} তারিখের সংরক্ষিত রেকর্ড।`}
                 </p>
                 <p>
                   Opening ₹{Number(openingCashInput || 0).toFixed(0)} + Cash
                   Bills ₹{cashBillsTotal.toFixed(0)} = Expected ₹
-                  {expectedCash.toFixed(0)} • UPI: ₹{upiTotal.toFixed(0)} •
-                  Due: ₹{dueTotal.toFixed(0)}
+                  {expectedCash.toFixed(0)} • UPI: ₹{displayedUpi.toFixed(0)} •
+                  Due: ₹{displayedDue.toFixed(0)}
                 </p>
                 <p>
                   গোনা ক্যাশ: ₹{Number(closingRow?.closing_cash || 0).toFixed(0)}{' '}
@@ -605,8 +614,9 @@ export default function CashClosing() {
               </div>
             ) : (
               <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                ড্রয়ারে গোনা ক্যাশ জমা দেওয়ার পর সিস্টেমের হিসাব ও মিলানো
-                দেখানো হবে।
+                {isToday
+                  ? 'ড্রয়ারে গোনা ক্যাশ জমা দেওয়ার পর সিস্টেমের হিসাব ও মিলানো দেখানো হবে।'
+                  : 'এই তারিখের কোনো সংরক্ষিত ক্যাশ ক্লোজিং রেকর্ড পাওয়া যায়নি।'}
               </p>
             )}
 
