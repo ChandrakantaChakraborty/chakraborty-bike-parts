@@ -3,16 +3,20 @@ import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import {
   ClipboardCheck,
-  AlertTriangle,
   CheckCircle2,
   RefreshCw,
   Store,
   Lock,
-  ShieldAlert,
+  Info,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
 
-function pickRiskWeightedParts(parts, billItems = [], pastMismatches = new Set(), count = 10) {
+function pickRiskWeightedParts(
+  parts,
+  billItems = [],
+  pastMismatches = new Set(),
+  count = 10
+) {
   const salesMap = new Map();
   for (const item of billItems) {
     const key = item.part_id;
@@ -20,7 +24,9 @@ function pickRiskWeightedParts(parts, billItems = [], pastMismatches = new Set()
   }
 
   const scored = (parts || []).map((p) => {
-    const price = Number(p.cost_price ?? p.purchase_price ?? p.retail_price ?? 0);
+    const price = Number(
+      p.cost_price ?? p.purchase_price ?? p.retail_price ?? 0
+    );
     const soldQty = salesMap.get(p.id) || 0;
     const mismatchBonus = pastMismatches.has(p.id) ? 25 : 0;
     const priceWeight = Math.min(30, price / 50);
@@ -95,7 +101,10 @@ export default function BlindAudit({ onAuditLockChange }) {
         setStaffProfiles(profs || []);
       }
 
-      if (!latestShift || String(latestShift.status || '').toUpperCase() !== 'CLOSED') {
+      if (
+        !latestShift ||
+        String(latestShift.status || '').toUpperCase() !== 'CLOSED'
+      ) {
         setAudits([]);
         return;
       }
@@ -166,7 +175,9 @@ export default function BlindAudit({ onAuditLockChange }) {
         if (upErr) throw upErr;
       }
 
-      setMessage('দোকান খোলা হয়েছে। (দিনশেষে দোকান বন্ধ করলে অডিট লিস্ট তৈরি হবে)');
+      setMessage(
+        'দোকান খোলা হয়েছে। (দিনশেষে দোকান বন্ধ করলে স্টক গণনার তালিকা তৈরি হবে)'
+      );
       await loadAudits();
     } catch (err) {
       await loadAudits();
@@ -224,7 +235,9 @@ export default function BlindAudit({ onAuditLockChange }) {
     });
 
     const assignees = targets.length > 0 ? targets : [profile].filter(Boolean);
-    const mismatchSet = new Set((pastMismatches || []).map((x) => x.part_id));
+    const mismatchSet = new Set(
+      (pastMismatches || []).map((x) => x.part_id)
+    );
     const usedPartIds = new Set();
     const rowsToInsert = [];
 
@@ -242,7 +255,8 @@ export default function BlindAudit({ onAuditLockChange }) {
         const expected = Number(part.stock_qty ?? part.current_stock ?? 0);
         rowsToInsert.push({
           shift_id: activeShift.id,
-          shift_date: activeShift.shift_date || new Date().toISOString().slice(0, 10),
+          shift_date:
+            activeShift.shift_date || new Date().toISOString().slice(0, 10),
           assigned_user_id: staff.id,
           staff_id: staff.id,
           part_id: part.id,
@@ -272,9 +286,12 @@ export default function BlindAudit({ onAuditLockChange }) {
     setMessage('');
 
     try {
-      const { error: closeRpcErr } = await supabase.rpc('set_shop_shift_status', {
-        p_action: 'CLOSE',
-      });
+      const { error: closeRpcErr } = await supabase.rpc(
+        'set_shop_shift_status',
+        {
+          p_action: 'CLOSE',
+        }
+      );
 
       let latestShift = shift;
       if (closeRpcErr) {
@@ -307,7 +324,7 @@ export default function BlindAudit({ onAuditLockChange }) {
       const createdCount = await generateEveningAuditsForShift(latestShift);
       await loadAudits();
       setMessage(
-        `দোকান বন্ধ হয়েছে। স্টাফদের জন্য ${createdCount}টি ব্লাইন্ড অডিট তৈরি হয়েছে (সাবমিটের আগে স্টক লুকানো আছে)।`
+        `দোকান বন্ধ হয়েছে। স্টক গণনার জন্য ${createdCount}টি আইটেম যুক্ত করা হয়েছে।`
       );
     } catch (err) {
       await loadAudits();
@@ -367,14 +384,10 @@ export default function BlindAudit({ onAuditLockChange }) {
         metadata: { expected, counted, discrepancy, status },
       });
 
-      setMessage(
-        status === 'matched'
-          ? `"${audit.part_name}" একদম মিলে গেছে!`
-          : `সতর্কতা! "${audit.part_name}"-এ গরমিল ধরা পড়েছে (Owner/Super Admin দেখতে পাবেন)।`
-      );
+      setMessage(`"${audit.part_name}"-এর গণনা সেভ হয়েছে। ধন্যবাদ!`);
       await loadAudits();
     } catch (err) {
-      setError(err?.message || 'অডিট সেভ করা যায়নি।');
+      setError(err?.message || 'গণনা সেভ করা যায়নি।');
     } finally {
       setSubmittingId(null);
     }
@@ -386,7 +399,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-5 w-5 text-blue-600" />
           <h2 className="text-base font-bold text-slate-900">
-            আজকের ব্লাইন্ড অডিট
+            আজকের স্টক গণনা
           </h2>
           <span
             className={`rounded-full px-2 py-0.5 text-xs font-bold ${
@@ -433,25 +446,24 @@ export default function BlindAudit({ onAuditLockChange }) {
       </div>
 
       {confirmCloseOpen && (
-        <div className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-950">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <div className="flex items-start gap-2.5">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+            <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
             <div className="space-y-2">
               <p className="font-bold">
-                সতর্কতা: দোকান বন্ধ করলে আজকের শিফট ক্লোজ হবে এবং স্টাফদের জন্য
-                আলাদা ১০টি করে ব্লাইন্ড অডিট তৈরি হবে।
+                আজকের শিফট বন্ধ করবেন? বন্ধ করলে স্টক গণনার জন্য নিয়মিত তালিকা
+                তৈরি হবে।
               </p>
-              <p className="text-xs text-rose-800">
-                POS Billing ও Parts আগের মতোই চালু থাকবে। সাবমিট না হওয়া পর্যন্ত
-                কাউকে সিস্টেম স্টক দেখানো হবে না।
+              <p className="text-xs text-amber-800">
+                POS Billing ও Parts আগের মতোই চালু থাকবে।
               </p>
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleConfirmCloseShop}
-                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
                 >
-                  হ্যাঁ, দোকান বন্ধ ও অডিট তৈরি করো
+                  নিশ্চিত করুন
                 </button>
                 <button
                   type="button"
@@ -470,14 +482,14 @@ export default function BlindAudit({ onAuditLockChange }) {
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-slate-700">
             <Lock className="h-4 w-4 text-blue-600" />
-            <span>Owner / Super Admin View — Staff অনুযায়ী অডিট ফিল্টার:</span>
+            <span>তালিকা ফিল্টার:</span>
           </div>
           <select
             value={selectedStaffFilter}
             onChange={(e) => setSelectedStaffFilter(e.target.value)}
             className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800"
           >
-            <option value="ALL">সব স্টাফ ({audits.length})</option>
+            <option value="ALL">সব তালিকা ({audits.length})</option>
             {staffProfiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.full_name || p.email || p.id}
@@ -500,24 +512,24 @@ export default function BlindAudit({ onAuditLockChange }) {
 
       {loading ? (
         <p className="py-6 text-center text-sm text-slate-500">
-          অডিট লোড হচ্ছে...
+          তালিকা লোড হচ্ছে...
         </p>
       ) : isShopOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           দোকান খোলা আছে। দিনশেষে{' '}
           <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span>{' '}
-          চাপলে অডিট তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু
+          চাপলে স্টক গণনার তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু
           আছে।)
         </div>
       ) : !isShopClosedAfterOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
-          অডিট সেকশন এখন বন্ধ আছে। শুরু করতে উপরে{' '}
+          এই সেকশন এখন বন্ধ আছে। শুরু করতে উপরে{' '}
           <span className="font-bold text-slate-900">দোকান খুলুন</span> চাপুন।
           (POS Billing ও Parts আগের মতোই চালু আছে।)
         </div>
       ) : visibleAudits.length === 0 ? (
         <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-          আজকের জন্য কোনো অডিট আইটেম পাওয়া যায়নি।
+          আজকের জন্য কোনো আইটেম পাওয়া যায়নি।
         </p>
       ) : (
         <div className="space-y-3">
@@ -543,13 +555,7 @@ export default function BlindAudit({ onAuditLockChange }) {
             return (
               <div
                 key={audit.id}
-                className={`rounded-xl border p-4 shadow-sm simple-card ${
-                  isMismatch
-                    ? 'border-rose-300 bg-rose-50/40'
-                    : statusLower === 'matched'
-                    ? 'border-emerald-200 bg-emerald-50/40'
-                    : 'border-slate-200 bg-white'
-                }`}
+                className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -558,23 +564,21 @@ export default function BlindAudit({ onAuditLockChange }) {
                     </p>
                     <p className="text-xs text-slate-600">
                       Rack: {audit.rack_location || 'N/A'}
-                      {isPrivileged ? ` • Assigned: ${assigneeName}` : ''}
+                      {isPrivileged ? ` • দায়িত্বে: ${assigneeName}` : ''}
                     </p>
                   </div>
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       isPending
                         ? 'bg-amber-100 text-amber-800'
-                        : isMismatch
-                        ? 'bg-rose-100 text-rose-800'
                         : 'bg-emerald-100 text-emerald-800'
                     }`}
                   >
                     {isPending
-                      ? 'Blind Count Pending'
+                      ? 'গণনা বাকি'
                       : isMismatch
-                      ? 'Mismatch Alert'
-                      : 'Matched'}
+                      ? 'যাচাই বাকি'
+                      : 'সম্পন্ন'}
                   </span>
                 </div>
 
@@ -585,7 +589,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     <span
                       className={
                         computedDiscrepancy !== 0
-                          ? 'text-rose-700'
+                          ? 'text-amber-700'
                           : 'text-emerald-700'
                       }
                     >
@@ -599,7 +603,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     <input
                       type="number"
                       min="0"
-                      placeholder="র‍্যাকে কয় পিস আছে? (সিস্টেম স্টক লুকানো)"
+                      placeholder="র‍্যাকে কয় পিস আছে?"
                       value={counts[audit.id] ?? ''}
                       onChange={(e) =>
                         setCounts((prev) => ({
@@ -620,13 +624,9 @@ export default function BlindAudit({ onAuditLockChange }) {
                   </div>
                 ) : (
                   <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
-                    {isMismatch ? (
-                      <AlertTriangle className="h-4 w-4 text-rose-600" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                    )}
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                     <span>
-                      গুনেছেন: {audit.audited_by_name || assigneeName}
+                      জমা দিয়েছেন: {audit.audited_by_name || assigneeName}
                     </span>
                   </div>
                 )}
