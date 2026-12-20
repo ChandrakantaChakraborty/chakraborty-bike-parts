@@ -8,8 +8,17 @@ import {
   Store,
   Lock,
   Info,
+  Eye,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
+
+function todayIsoLocal() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 function pickRiskWeightedParts(
   parts,
@@ -48,6 +57,10 @@ export default function BlindAudit({ onAuditLockChange }) {
   const isPrivileged =
     Boolean(isOwner) || role === 'owner' || role === 'super_admin';
 
+  const todayIso = todayIsoLocal();
+  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const isToday = selectedDate === todayIso;
+
   const [shift, setShift] = useState(null);
   const [audits, setAudits] = useState([]);
   const [staffProfiles, setStaffProfiles] = useState([]);
@@ -66,9 +79,9 @@ export default function BlindAudit({ onAuditLockChange }) {
   const isShopClosedAfterOpen =
     Boolean(shift?.id) && shiftStatusUpper === 'CLOSED';
 
-  // Role নির্বিশেষে (Owner/Super Admin/Staff) অডিট বাকি থাকলে অন্য ট্যাবে লক হবে
+  // Role নির্বিশেষে (Owner/Super Admin/Staff) আজকের অডিট বাকি থাকলে অন্য ট্যাবে লক হবে
   const hasPendingAudit = useMemo(() => {
-    if (!isShopClosedAfterOpen || !profile?.id) return false;
+    if (!isToday || !isShopClosedAfterOpen || !profile?.id) return false;
 
     if (isPrivileged) {
       return audits.some((a) => {
@@ -85,7 +98,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         (statusLower === 'pending' || statusLower === 'assigned')
       );
     });
-  }, [isShopClosedAfterOpen, profile?.id, isPrivileged, audits]);
+  }, [isToday, isShopClosedAfterOpen, profile?.id, isPrivileged, audits]);
 
   useEffect(() => {
     if (typeof onAuditLockChange === 'function') {
@@ -98,21 +111,41 @@ export default function BlindAudit({ onAuditLockChange }) {
     };
   }, [hasPendingAudit, onAuditLockChange]);
 
+  const fetchShiftForDate = useCallback(async (dateVal, fallbackLatest) => {
+    const { data: dateRows, error: dateErr } = await supabase
+      .from('shop_shifts')
+      .select('*')
+      .eq('shift_date', dateVal)
+      .order('id', { ascending: false })
+      .limit(1);
+
+    if (dateErr) throw dateErr;
+    if (dateRows?.[0]) return dateRows[0];
+
+    if (fallbackLatest) {
+      const { data: latestRows, error: latestErr } = await supabase
+        .from('shop_shifts')
+        .select('*')
+        .order('opened_at', { ascending: false })
+        .limit(1);
+      if (latestErr) throw latestErr;
+      return latestRows?.[0] || null;
+    }
+
+    return null;
+  }, []);
+
   const loadAudits = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
     setError('');
 
     try {
-      const { data: latestShift, error: shiftErr } = await supabase
-        .from('shop_shifts')
-        .select('*')
-        .order('opened_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (shiftErr) throw shiftErr;
-      setShift(latestShift || null);
+      const targetShift = await fetchShiftForDate(
+        selectedDate,
+        selectedDate === todayIso
+      );
+      setShift(targetShift || null);
 
       if (isPrivileged) {
         const { data: profs } = await supabase
@@ -121,10 +154,13 @@ export default function BlindAudit({ onAuditLockChange }) {
         setStaffProfiles(profs || []);
       }
 
-      if (
-        !latestShift ||
-        String(latestShift.status || '').toUpperCase() !== 'CLOSED'
-      ) {
+      if (!targetShift) {
+        setAudits([]);
+        return;
+      }
+
+      const statusUpper = String(targetShift.status || '').toUpperCase();
+      if (statusUpper !== 'CLOSED' && selectedDate === todayIso) {
         setAudits([]);
         return;
       }
@@ -132,7 +168,7 @@ export default function BlindAudit({ onAuditLockChange }) {
       let query = supabase
         .from('blind_audits')
         .select('*')
-        .eq('shift_id', latestShift.id)
+        .or(`shift_id.eq.${targetShift.id},shift_date.eq.${selectedDate}`)
         .order('created_at', { ascending: true });
 
       if (!isPrivileged) {
@@ -149,7 +185,7 @@ export default function BlindAudit({ onAuditLockChange }) {
     } finally {
       setLoading(false);
     }
-  }, [profile?.id, isPrivileged]);
+  }, [profile?.id, selectedDate, todayIso, isPrivileged, fetchShiftForDate]);
 
   useEffect(() => {
     loadAudits();
@@ -170,7 +206,55 @@ export default function BlindAudit({ onAuditLockChange }) {
     );
   }, [audits, isPrivileged, selectedStaffFilter]);
 
+  const upsertTodayShift = useCallback(
+    async (nextStatus, extraFields = {}) => {
+      const { data: existingRows, error: findErr } = await supabase
+        .from('shop_shifts')
+        .select('id, drawer_mode')
+        .eq('shift_date', todayIso)
+        .order('id', { ascending: false })
+        .limit(1);
+      if (findErr) throw findErr;
+
+      const existing = existingRows?.[0] || null;
+      if (existing?.id) {
+        const { data: updated, error: updErr } = await supabase
+          .from('shop_shifts')
+          .update({
+            status: nextStatus,
+            ...extraFields,
+          })
+          .eq('id', existing.id)
+          .select()
+          .single();
+        if (updErr) throw updErr;
+        return updated;
+      }
+
+      const { data: inserted, error: insErr } = await supabase
+        .from('shop_shifts')
+        .insert([
+          {
+            shift_date: todayIso,
+            drawer_mode: 'separate',
+            status: nextStatus,
+            ...extraFields,
+          },
+        ])
+        .select()
+        .single();
+      if (insErr) throw insErr;
+      return inserted;
+    },
+    [todayIso]
+  );
+
   const handleOpenShop = async () => {
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের শিফট খোলা যাবে।');
+      return;
+    }
+
     setShiftLoading(true);
     setError('');
     setMessage('');
@@ -180,19 +264,10 @@ export default function BlindAudit({ onAuditLockChange }) {
       });
 
       if (rpcErr) {
-        const today = new Date().toISOString().slice(0, 10);
-        const { error: upErr } = await supabase
-          .from('shop_shifts')
-          .upsert(
-            {
-              shift_date: today,
-              status: 'OPEN',
-              opened_by: profile?.id || null,
-              opened_at: new Date().toISOString(),
-            },
-            { onConflict: 'shift_date' }
-          );
-        if (upErr) throw upErr;
+        await upsertTodayShift('OPEN', {
+          opened_by: profile?.id || null,
+          opened_at: new Date().toISOString(),
+        });
       }
 
       setMessage(
@@ -275,8 +350,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         const expected = Number(part.stock_qty ?? part.current_stock ?? 0);
         rowsToInsert.push({
           shift_id: activeShift.id,
-          shift_date:
-            activeShift.shift_date || new Date().toISOString().slice(0, 10),
+          shift_date: activeShift.shift_date || todayIso,
           assigned_user_id: staff.id,
           staff_id: staff.id,
           part_id: part.id,
@@ -301,6 +375,11 @@ export default function BlindAudit({ onAuditLockChange }) {
 
   const handleConfirmCloseShop = async () => {
     setConfirmCloseOpen(false);
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের শিফট বন্ধ করা যাবে।');
+      return;
+    }
+
     setShiftLoading(true);
     setError('');
     setMessage('');
@@ -315,30 +394,13 @@ export default function BlindAudit({ onAuditLockChange }) {
 
       let latestShift = shift;
       if (closeRpcErr) {
-        const today = new Date().toISOString().slice(0, 10);
-        const { data: upShift, error: upErr } = await supabase
-          .from('shop_shifts')
-          .upsert(
-            {
-              shift_date: today,
-              status: 'CLOSED',
-              closed_by: profile?.id || null,
-              closed_at: new Date().toISOString(),
-            },
-            { onConflict: 'shift_date' }
-          )
-          .select()
-          .single();
-        if (upErr) throw upErr;
-        latestShift = upShift;
+        latestShift = await upsertTodayShift('CLOSED', {
+          closed_by: profile?.id || null,
+          closed_at: new Date().toISOString(),
+        });
       } else {
-        const { data: fetched } = await supabase
-          .from('shop_shifts')
-          .select('*')
-          .order('opened_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        latestShift = fetched || latestShift;
+        latestShift =
+          (await fetchShiftForDate(todayIso, true)) || latestShift;
       }
 
       const createdCount = await generateEveningAuditsForShift(latestShift);
@@ -355,6 +417,11 @@ export default function BlindAudit({ onAuditLockChange }) {
   };
 
   const handleSubmitCount = async (audit) => {
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের অডিট জমা দেওয়া যাবে।');
+      return;
+    }
+
     const rawVal = counts[audit.id];
     if (rawVal === undefined || rawVal === '') {
       setError('আগে র‍্যাকে গোনা আসল সংখ্যাটা লিখুন।');
@@ -419,7 +486,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-5 w-5 text-blue-600" />
           <h2 className="text-base font-bold text-slate-900">
-            আজকের স্টক গণনা
+            {isToday ? 'আজকের স্টক গণনা' : `${selectedDate} স্টক গণনা`}
           </h2>
           <span
             className={`rounded-full px-2 py-0.5 text-xs font-bold ${
@@ -433,27 +500,40 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isShopOpen ? (
-            <button
-              type="button"
-              disabled={shiftLoading}
-              onClick={handleOpenShop}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <Store className="h-3.5 w-3.5" />
-              {shiftLoading ? 'খুলছে...' : 'দোকান খুলুন'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={shiftLoading}
-              onClick={() => setConfirmCloseOpen(true)}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-            >
-              <Store className="h-3.5 w-3.5" />
-              {shiftLoading ? 'বন্ধ হচ্ছে...' : 'দোকান বন্ধ করুন'}
-            </button>
-          )}
+          {isToday &&
+            (!isShopOpen ? (
+              <button
+                type="button"
+                disabled={shiftLoading}
+                onClick={handleOpenShop}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Store className="h-3.5 w-3.5" />
+                {shiftLoading ? 'খুলছে...' : 'দোকান খুলুন'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={shiftLoading}
+                onClick={() => setConfirmCloseOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Store className="h-3.5 w-3.5" />
+                {shiftLoading ? 'বন্ধ হচ্ছে...' : 'দোকান বন্ধ করুন'}
+              </button>
+            ))}
+
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => {
+              setError('');
+              setMessage('');
+              setConfirmCloseOpen(false);
+              if (e.target.value) setSelectedDate(e.target.value);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+          />
 
           <button
             type="button"
@@ -465,6 +545,15 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       </div>
 
+      {!isToday && (
+        <div className="flex items-center gap-2 rounded-xl border border-slate-300 bg-slate-100 p-3 text-xs font-semibold text-slate-800">
+          <Eye className="h-4 w-4 shrink-0 text-slate-600" />
+          <span>
+            {selectedDate} তারিখের অডিট শুধু দেখা যাবে (আজকের তারিখ {todayIso} নয়, তাই কোনো পরিবর্তন বা নতুন এন্ট্রি করা যাবে না)।
+          </span>
+        </div>
+      )}
+
       {hasPendingAudit && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
           <Lock className="h-4 w-4 shrink-0" />
@@ -475,7 +564,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {confirmCloseOpen && (
+      {confirmCloseOpen && isToday && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <div className="flex items-start gap-2.5">
             <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
@@ -508,7 +597,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {isPrivileged && isShopClosedAfterOpen && (
+      {isPrivileged && audits.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-slate-700">
             <Lock className="h-4 w-4 text-blue-600" />
@@ -544,14 +633,14 @@ export default function BlindAudit({ onAuditLockChange }) {
         <p className="py-6 text-center text-sm text-slate-500">
           তালিকা লোড হচ্ছে...
         </p>
-      ) : isShopOpen ? (
+      ) : isToday && isShopOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           দোকান খোলা আছে। দিনশেষে{' '}
           <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span>{' '}
           চাপলে স্টক গণনার তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু
           আছে।)
         </div>
-      ) : !isShopClosedAfterOpen ? (
+      ) : isToday && !isShopClosedAfterOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           এই সেকশন এখন বন্ধ আছে। শুরু করতে উপরে{' '}
           <span className="font-bold text-slate-900">দোকান খুলুন</span> চাপুন।
@@ -559,7 +648,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       ) : visibleAudits.length === 0 ? (
         <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-          আজকের জন্য কোনো আইটেম পাওয়া যায়নি।
+          {selectedDate} তারিখের জন্য কোনো অডিট রেকর্ড পাওয়া যায়নি।
         </p>
       ) : (
         <div className="space-y-3">
@@ -628,7 +717,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                   </p>
                 )}
 
-                {isPending ? (
+                {isPending && isToday ? (
                   <div className="mt-3 flex gap-2">
                     <input
                       type="number"
@@ -652,12 +741,17 @@ export default function BlindAudit({ onAuditLockChange }) {
                       {submittingId === audit.id ? 'সেভ...' : 'জমা দিন'}
                     </button>
                   </div>
-                ) : (
+                ) : !isPending ? (
                   <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                     <span>
                       জমা দিয়েছেন: {audit.audited_by_name || assigneeName}
                     </span>
+                  </div>
+                ) : (
+                  <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Read-only (শুধু আজকের তারিখে গণনা জমা দেওয়া যাবে)</span>
                   </div>
                 )}
               </div>
