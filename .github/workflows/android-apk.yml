@@ -55,68 +55,22 @@ jobs:
             done
           fi
 
-      - name: Enable Camera permission and WebView grant
+      - name: Enable Camera permission in AndroidManifest
         run: |
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
+          python3 - <<'EOF'
+          from pathlib import Path
 
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            if (fs.existsSync(manifestPath)) {
-              let manifest = fs.readFileSync(manifestPath, "utf8");
-              if (!manifest.includes("android.permission.CAMERA")) {
-                manifest = manifest.replace(
-                  "<application",
-                  "<uses-permission android:name=\"android.permission.CAMERA\" />\n    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n\n    <application"
-                );
-                fs.writeFileSync(manifestPath, manifest);
-              }
-            }
-
-            const javaRoot = "android/app/src/main/java";
-            function findMainActivity(dir) {
-              if (!fs.existsSync(dir)) return null;
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const full = path.join(dir, entry.name);
-                if (entry.isDirectory()) {
-                  const found = findMainActivity(full);
-                  if (found) return found;
-                } else if (entry.name === "MainActivity.java") {
-                  return full;
-                }
-              }
-              return null;
-            }
-
-            const mainActivityPath = findMainActivity(javaRoot);
-            if (mainActivityPath) {
-              let code = fs.readFileSync(mainActivityPath, "utf8");
-              if (!code.includes("onPermissionRequest")) {
-                if (!code.includes("import android.webkit.PermissionRequest;")) {
-                  code = code.replace(
-                    "import com.getcapacitor.BridgeActivity;",
-                    "import android.webkit.PermissionRequest;\nimport com.getcapacitor.BridgeActivity;"
-                  );
-                }
-                const hook = `
-    @Override
-    public void onStart() {
-        super.onStart();
-        if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().setWebChromeClient(new com.getcapacitor.BridgeWebChromeClient(getBridge()) {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    runOnUiThread(() -> request.grant(request.getResources()));
-                }
-            });
-        }
-    }
-`;
-                code = code.replace(/\}\s*$/, `${hook}\n}`);
-                fs.writeFileSync(mainActivityPath, code);
-              }
-            }
-          '
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest_path.exists():
+              text = manifest_path.read_text(encoding="utf-8")
+              perms = (
+                  '    <uses-permission android:name="android.permission.CAMERA" />\n'
+                  '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n\n'
+              )
+              if "android.permission.CAMERA" not in text and "<application" in text:
+                  text = text.replace("<application", perms + "    <application", 1)
+                  manifest_path.write_text(text, encoding="utf-8")
+          EOF
 
       - name: Build Debug APK
         run: |
