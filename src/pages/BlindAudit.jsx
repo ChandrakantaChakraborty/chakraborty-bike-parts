@@ -8,8 +8,33 @@ import {
   RefreshCw,
   Store,
   Lock,
+  ShieldAlert,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
+
+function pickRiskWeightedParts(parts, billItems = [], pastMismatches = new Set(), count = 10) {
+  const salesMap = new Map();
+  for (const item of billItems) {
+    const key = item.part_id;
+    salesMap.set(key, (salesMap.get(key) || 0) + Number(item.qty || 0));
+  }
+
+  const scored = (parts || []).map((p) => {
+    const price = Number(p.cost_price ?? p.purchase_price ?? p.retail_price ?? 0);
+    const soldQty = salesMap.get(p.id) || 0;
+    const mismatchBonus = pastMismatches.has(p.id) ? 25 : 0;
+    const priceWeight = Math.min(30, price / 50);
+    const salesWeight = Math.min(25, soldQty * 2);
+    const jitter = Math.random() * 45;
+    return {
+      part: p,
+      score: priceWeight + salesWeight + mismatchBonus + jitter,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, count).map((x) => x.part);
+}
 
 export default function BlindAudit({ onAuditLockChange }) {
   const { profile, isOwner } = useAuth();
@@ -19,39 +44,39 @@ export default function BlindAudit({ onAuditLockChange }) {
 
   const [shift, setShift] = useState(null);
   const [audits, setAudits] = useState([]);
+  const [staffProfiles, setStaffProfiles] = useState([]);
+  const [selectedStaffFilter, setSelectedStaffFilter] = useState('ALL');
   const [counts, setCounts] = useState({});
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [shiftLoading, setShiftLoading] = useState(false);
   const [submittingId, setSubmittingId] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const isShopOpen = shift?.status === 'OPEN';
+  const shiftStatusUpper = String(shift?.status || '').toUpperCase();
+  const isShopOpen = shiftStatusUpper === 'OPEN';
+  const isShopClosedAfterOpen =
+    Boolean(shift?.id) && shiftStatusUpper === 'CLOSED';
 
-  const hasPendingAudit = useMemo(() => {
-    if (!isShopOpen || !profile?.id) return false;
-    return audits.some(
-      (a) =>
-        a.assigned_user_id === profile.id &&
-        String(a.status || '').toLowerCase() === 'pending'
-    );
-  }, [isShopOpen, profile?.id, audits]);
-
+  // দোকান বন্ধ থাকলেও POS/Parts আটকাবে না; শুধু audit lock flag false রাখা হয়েছে
   useEffect(() => {
     if (typeof onAuditLockChange === 'function') {
-      onAuditLockChange(isPrivileged && hasPendingAudit);
+      onAuditLockChange(false);
     }
     return () => {
       if (typeof onAuditLockChange === 'function') {
         onAuditLockChange(false);
       }
     };
-  }, [isPrivileged, hasPendingAudit, onAuditLockChange]);
+  }, [onAuditLockChange]);
 
   const loadAudits = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
     setError('');
+
     try {
       const { data: latestShift, error: shiftErr } = await supabase
         .from('shop_shifts')
@@ -63,7 +88,15 @@ export default function BlindAudit({ onAuditLockChange }) {
       if (shiftErr) throw shiftErr;
       setShift(latestShift || null);
 
-      if (!latestShift || latestShift.status !== 'OPEN') {
+      if (isPrivileged) {
+        const { data: profs } = await supabase
+          .from('profiles')
+          .select('id, full_name, email, role');
+        setStaffProfiles(profs || []);
+      }
+
+      if (!latestShift || String(latestShift.status || '').toUpperCase() !== 'CLOSED') {
+        // দোকান খোলা থাকলে বা কোনো শিফট না থাকলে আগে থেকে অডিট দেখাবে না
         setAudits([]);
         return;
       }
@@ -75,7 +108,9 @@ export default function BlindAudit({ onAuditLockChange }) {
         .order('created_at', { ascending: true });
 
       if (!isPrivileged) {
-        query = query.eq('assigned_user_id', profile.id);
+        query = query.or(
+          `assigned_user_id.eq.${profile.id},staff_id.eq.${profile.id}`
+        );
       }
 
       const { data, error: auditErr } = await query;
@@ -92,61 +127,187 @@ export default function BlindAudit({ onAuditLockChange }) {
     loadAudits();
   }, [loadAudits]);
 
+  const profileNameMap = useMemo(() => {
+    const map = new Map();
+    for (const p of staffProfiles) {
+      map.set(p.id, p.full_name || p.email || p.id);
+    }
+    return map;
+  }, [staffProfiles]);
+
+  const visibleAudits = useMemo(() => {
+    if (!isPrivileged || selectedStaffFilter === 'ALL') return audits;
+    return audits.filter(
+      (a) => (a.assigned_user_id || a.staff_id) === selectedStaffFilter
+    );
+  }, [audits, isPrivileged, selectedStaffFilter]);
+
   const handleOpenShop = async () => {
     setShiftLoading(true);
     setError('');
     setMessage('');
     try {
-      const { data: openedShift, error: rpcErr } = await supabase.rpc(
-        'set_shop_shift_status',
-        { p_action: 'OPEN' }
-      );
-      if (rpcErr) throw rpcErr;
+      const { error: rpcErr } = await supabase.rpc('set_shop_shift_status', {
+        p_action: 'OPEN',
+      });
 
-      if (openedShift?.id) {
-        const { error: genErr } = await supabase.rpc(
-          'generate_daily_blind_audits',
-          {
-            p_shift_id: openedShift.id,
-            p_per_user_count: 5,
-            p_cooldown_days: 7,
-          }
-        );
-        if (genErr) throw genErr;
+      if (rpcErr) {
+        const today = new Date().toISOString().slice(0, 10);
+        const { error: upErr } = await supabase
+          .from('shop_shifts')
+          .upsert(
+            {
+              shift_date: today,
+              status: 'OPEN',
+              opened_by: profile?.id || null,
+              opened_at: new Date().toISOString(),
+            },
+            { onConflict: 'shift_date' }
+          );
+        if (upErr) throw upErr;
       }
 
-      setMessage('দোকান খোলা হয়েছে এবং আজকের আলাদা অডিট লিস্ট তৈরি হয়েছে।');
+      setMessage('দোকান খোলা হয়েছে। (দিনশেষে দোকান বন্ধ করলে অডিট লিস্ট তৈরি হবে)');
       await loadAudits();
     } catch (err) {
+      await loadAudits();
       setError(err?.message || 'দোকান খুলতে সমস্যা হয়েছে।');
     } finally {
       setShiftLoading(false);
     }
   };
 
-  const handleCloseShop = async () => {
-    const remaining = audits.filter(
-      (a) => String(a.status || '').toLowerCase() === 'pending'
+  async function generateEveningAuditsForShift(activeShift) {
+    if (!activeShift?.id) return 0;
+
+    // ১. আগে RPC চেষ্টা
+    const { data: rpcCount, error: rpcErr } = await supabase.rpc(
+      'generate_daily_blind_audits',
+      {
+        p_shift_id: activeShift.id,
+        p_per_user_count: 10,
+        p_cooldown_days: 7,
+      }
     );
-    if (remaining.length > 0) {
-      setError(
-        `আগে বাকি ${remaining.length}টি অডিট জমা দিন, তারপর দোকান বন্ধ করুন।`
-      );
-      return;
+
+    if (!rpcErr) {
+      const { data: checkRows } = await supabase
+        .from('blind_audits')
+        .select('id')
+        .eq('shift_id', activeShift.id);
+      if ((checkRows || []).length > 0) {
+        return Number(rpcCount ?? checkRows.length);
+      }
     }
 
+    // ২. Fallback: risk-weighted 10 parts per staff
+    const [{ data: staffRows }, { data: partsRows }, { data: recentItems }, { data: pastMismatches }] =
+      await Promise.all([
+        supabase.from('profiles').select('id, role, full_name, email'),
+        supabase
+          .from('parts')
+          .select('id, name, part_name, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price'),
+        supabase.from('bill_items').select('part_id, qty').limit(1000),
+        supabase
+          .from('blind_audits')
+          .select('part_id')
+          .eq('status', 'mismatch_alert')
+          .limit(300),
+      ]);
+
+    const targets = (staffRows || []).filter((p) => {
+      const r = String(p.role || '').toLowerCase();
+      return r !== 'owner' && r !== 'super_admin' && r !== 'admin';
+    });
+
+    const assignees = targets.length > 0 ? targets : [profile].filter(Boolean);
+    const mismatchSet = new Set((pastMismatches || []).map((x) => x.part_id));
+    const usedPartIds = new Set();
+    const rowsToInsert = [];
+
+    for (const staff of assignees) {
+      const pool = (partsRows || []).filter((p) => !usedPartIds.has(p.id));
+      const picked = pickRiskWeightedParts(
+        pool.length >= 10 ? pool : partsRows || [],
+        recentItems || [],
+        mismatchSet,
+        10
+      );
+
+      for (const part of picked) {
+        usedPartIds.add(part.id);
+        const expected = Number(part.stock_qty ?? part.current_stock ?? 0);
+        rowsToInsert.push({
+          shift_id: activeShift.id,
+          shift_date: activeShift.shift_date || new Date().toISOString().slice(0, 10),
+          assigned_user_id: staff.id,
+          staff_id: staff.id,
+          part_id: part.id,
+          part_name: part.part_name || part.name || 'Part',
+          rack_location: part.rack_location || 'Main Rack',
+          expected_stock: expected,
+          system_qty_snapshot: expected,
+          status: 'pending',
+        });
+      }
+    }
+
+    if (rowsToInsert.length === 0) return 0;
+
+    const { error: insErr } = await supabase
+      .from('blind_audits')
+      .insert(rowsToInsert);
+    if (insErr) throw insErr;
+
+    return rowsToInsert.length;
+  }
+
+  const handleConfirmCloseShop = async () => {
+    setConfirmCloseOpen(false);
     setShiftLoading(true);
     setError('');
     setMessage('');
+
     try {
-      const { error: closeErr } = await supabase.rpc('set_shop_shift_status', {
+      const { error: closeRpcErr } = await supabase.rpc('set_shop_shift_status', {
         p_action: 'CLOSE',
       });
-      if (closeErr) throw closeErr;
 
-      setMessage('দোকান বন্ধ করা হয়েছে। Audit Lock Mode খুলে গেছে।');
+      let latestShift = shift;
+      if (closeRpcErr) {
+        const today = new Date().toISOString().slice(0, 10);
+        const { data: upShift, error: upErr } = await supabase
+          .from('shop_shifts')
+          .upsert(
+            {
+              shift_date: today,
+              status: 'CLOSED',
+              closed_by: profile?.id || null,
+              closed_at: new Date().toISOString(),
+            },
+            { onConflict: 'shift_date' }
+          )
+          .select()
+          .single();
+        if (upErr) throw upErr;
+        latestShift = upShift;
+      } else {
+        const { data: fetched } = await supabase
+          .from('shop_shifts')
+          .select('*')
+          .order('opened_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        latestShift = fetched || latestShift;
+      }
+
+      const createdCount = await generateEveningAuditsForShift(latestShift);
       await loadAudits();
+      setMessage(
+        `দোকান বন্ধ হয়েছে। স্টাফদের জন্য ${createdCount}টি ব্লাইন্ড অডিট তৈরি হয়েছে (সাবমিটের আগে স্টক লুকানো আছে)।`
+      );
     } catch (err) {
+      await loadAudits();
       setError(err?.message || 'দোকান বন্ধ করতে সমস্যা হয়েছে।');
     } finally {
       setShiftLoading(false);
@@ -170,7 +331,7 @@ export default function BlindAudit({ onAuditLockChange }) {
     setError('');
     setMessage('');
 
-    const expected = Number(audit.expected_stock ?? 0);
+    const expected = Number(audit.expected_stock ?? audit.system_qty_snapshot ?? 0);
     const discrepancy = counted - expected;
     const status = discrepancy === 0 ? 'matched' : 'mismatch_alert';
 
@@ -205,7 +366,7 @@ export default function BlindAudit({ onAuditLockChange }) {
       setMessage(
         status === 'matched'
           ? `"${audit.part_name}" একদম মিলে গেছে!`
-          : `সতর্কতা! "${audit.part_name}"-এ গরমিল ধরা পড়েছে (Owner-কে অ্যালার্ট পাঠানো হয়েছে)।`
+          : `সতর্কতা! "${audit.part_name}"-এ গরমিল ধরা পড়েছে (Owner/Super Admin দেখতে পাবেন)।`
       );
       await loadAudits();
     } catch (err) {
@@ -234,7 +395,7 @@ export default function BlindAudit({ onAuditLockChange }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!isShopOpen ? (
             <button
               type="button"
@@ -249,7 +410,7 @@ export default function BlindAudit({ onAuditLockChange }) {
             <button
               type="button"
               disabled={shiftLoading}
-              onClick={handleCloseShop}
+              onClick={() => setConfirmCloseOpen(true)}
               className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
             >
               <Store className="h-3.5 w-3.5" />
@@ -267,13 +428,56 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       </div>
 
-      {isPrivileged && hasPendingAudit && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
-          <Lock className="h-4 w-4 shrink-0" />
-          <span>
-            Audit Lock Mode চালু আছে: আপনার অডিট জমা না দেওয়া পর্যন্ত অন্য
-            সেকশনে যাওয়া যাবে না।
-          </span>
+      {confirmCloseOpen && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-950">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+            <div className="space-y-2">
+              <p className="font-bold">
+                সতর্কতা: দোকান বন্ধ করলে আজকের শিফট ক্লোজ হবে এবং স্টাফদের জন্য আলাদা ১০টি করে ব্লাইন্ড অডিট তৈরি হবে।
+              </p>
+              <p className="text-xs text-rose-800">
+                POS Billing ও Parts আগের মতোই চালু থাকবে। সাবমিট না হওয়া পর্যন্ত কাউকে সিস্টেম স্টক দেখানো হবে না।
+              </p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleConfirmCloseShop}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                >
+                  হ্যাঁ, দোকান বন্ধ ও অডিট তৈরি করো
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCloseOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
+                >
+                  বাতিল
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isPrivileged && isShopClosedAfterOpen && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-slate-700">
+            <Lock className="h-4 w-4 text-blue-600" />
+            <span>Owner / Super Admin View — Staff অনুযায়ী অডিট ফিল্টার:</span>
+          </div>
+          <select
+            value={selectedStaffFilter}
+            onChange={(e) => setSelectedStaffFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800"
+          >
+            <option value="ALL">সব স্টাফ ({audits.length})</option>
+            {staffProfiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.full_name || p.email || p.id}
+              </option>
+            ))}
+          </select>
         </div>
       )}
 
@@ -292,26 +496,37 @@ export default function BlindAudit({ onAuditLockChange }) {
         <p className="py-6 text-center text-sm text-slate-500">
           অডিট লোড হচ্ছে...
         </p>
-      ) : !isShopOpen ? (
+      ) : isShopOpen ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
+          দোকান খোলা আছে। দিনশেষে{' '}
+          <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span> চাপলে
+          অডিট তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু আছে।)
+        </div>
+      ) : !isShopClosedAfterOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           অডিট সেকশন এখন বন্ধ আছে। শুরু করতে উপরে{' '}
           <span className="font-bold text-slate-900">দোকান খুলুন</span> চাপুন।
           (POS Billing ও Parts আগের মতোই চালু আছে।)
         </div>
-      ) : audits.length === 0 ? (
+      ) : visibleAudits.length === 0 ? (
         <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
           আজকের জন্য কোনো অডিট আইটেম পাওয়া যায়নি।
         </p>
       ) : (
         <div className="space-y-3">
-          {audits.map((audit) => {
+          {visibleAudits.map((audit) => {
             const statusLower = String(audit.status || '').toLowerCase();
-            const isPending = statusLower === 'pending';
+            const isPending = statusLower === 'pending' || statusLower === 'assigned';
             const isMismatch = statusLower === 'mismatch_alert';
+            const assigneeId = audit.assigned_user_id || audit.staff_id;
+            const assigneeName =
+              profileNameMap.get(assigneeId) || audit.audited_by_name || 'Staff';
+            const expectedVal = Number(
+              audit.expected_stock ?? audit.system_qty_snapshot ?? 0
+            );
+            const countedVal = Number(audit.counted_stock ?? audit.counted_qty ?? 0);
             const computedDiscrepancy =
-              audit.discrepancy ??
-              Number(audit.counted_stock ?? 0) -
-                Number(audit.expected_stock ?? 0);
+              audit.discrepancy ?? countedVal - expectedVal;
 
             return (
               <div
@@ -331,6 +546,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     </p>
                     <p className="text-xs text-slate-600">
                       Rack: {audit.rack_location || 'N/A'}
+                      {isPrivileged ? ` • Assigned: ${assigneeName}` : ''}
                     </p>
                   </div>
                   <span
@@ -343,7 +559,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     }`}
                   >
                     {isPending
-                      ? 'Pending'
+                      ? 'Blind Count Pending'
                       : isMismatch
                       ? 'Mismatch Alert'
                       : 'Matched'}
@@ -352,8 +568,8 @@ export default function BlindAudit({ onAuditLockChange }) {
 
                 {isPrivileged && !isPending && (
                   <p className="mt-2 text-xs font-semibold text-slate-700">
-                    সিস্টেম স্টক: {audit.expected_stock} | গোনা হয়েছে:{' '}
-                    {audit.counted_stock} | পার্থক্য:{' '}
+                    সিস্টেম স্টক: {expectedVal} | গোনা হয়েছে: {countedVal} |
+                    পার্থক্য:{' '}
                     <span
                       className={
                         computedDiscrepancy !== 0
@@ -371,7 +587,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     <input
                       type="number"
                       min="0"
-                      placeholder="র‍্যাকে কয় পিস আছে?"
+                      placeholder="র‍্যাকে কয় পিস আছে? (সিস্টেম স্টক লুকানো)"
                       value={counts[audit.id] ?? ''}
                       onChange={(e) =>
                         setCounts((prev) => ({
@@ -397,7 +613,9 @@ export default function BlindAudit({ onAuditLockChange }) {
                     ) : (
                       <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                     )}
-                    <span>গুনেছেন: {audit.audited_by_name}</span>
+                    <span>
+                      গুনেছেন: {audit.audited_by_name || assigneeName}
+                    </span>
                   </div>
                 )}
               </div>
