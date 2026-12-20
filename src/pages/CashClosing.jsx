@@ -24,7 +24,6 @@ export default function CashClosing() {
   const { profile, isOwner } = useAuth();
   const rawRole = String(profile?.role || '').toLowerCase();
 
-  // Strictly Owner-only for Drawer Mode toggle (super_admin & staff do NOT get this button)
   const isStrictOwner = rawRole === 'owner' || Boolean(isOwner);
   const isPrivilegedViewer =
     isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
@@ -32,9 +31,12 @@ export default function CashClosing() {
   const currentUserName =
     profile?.full_name || profile?.name || profile?.email || 'User';
 
-  const [closeDate, setCloseDate] = useState(todayIsoLocal());
+  const todayIso = todayIsoLocal();
+  const [closeDate, setCloseDate] = useState(todayIso);
+  const isToday = closeDate === todayIso;
+
   const [dateColName, setDateColName] = useState('close_date');
-  const [drawerMode, setDrawerMode] = useState('separate'); // 'separate' | 'shared'
+  const [drawerMode, setDrawerMode] = useState('separate');
   const [modeSaving, setModeSaving] = useState(false);
 
   const [openingCashInput, setOpeningCashInput] = useState('');
@@ -183,8 +185,30 @@ export default function CashClosing() {
     loadCashData();
   }, [loadCashData]);
 
+  const handleDateChange = (nextDate) => {
+    setError('');
+    setMessage('');
+    if (!nextDate) return;
+    if (nextDate < todayIso) {
+      setCloseDate(todayIso);
+      setError('আগের দিনের ক্যাশ হিসাব সেট বা পরিবর্তন করা যাবে না।');
+      return;
+    }
+    if (nextDate > todayIso) {
+      setCloseDate(todayIso);
+      setError('পরের দিনের ক্যাশ হিসাব আগে থেকে করা যাবে না।');
+      return;
+    }
+    setCloseDate(nextDate);
+  };
+
   const handleToggleDrawerMode = async () => {
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের ড্রয়ার মোড পরিবর্তন করা যাবে।');
+      return;
+    }
     if (!isStrictOwner || openingLocked || modeSaving) return;
+
     const nextMode = drawerMode === 'separate' ? 'shared' : 'separate';
     setModeSaving(true);
     setError('');
@@ -194,7 +218,7 @@ export default function CashClosing() {
       const { data: existingRows, error: findErr } = await supabase
         .from('shop_shifts')
         .select('id, status')
-        .eq('shift_date', closeDate)
+        .eq('shift_date', todayIso)
         .order('id', { ascending: false })
         .limit(1);
       if (findErr) throw findErr;
@@ -213,7 +237,7 @@ export default function CashClosing() {
       } else {
         const { error: insErr } = await supabase.from('shop_shifts').insert([
           {
-            shift_date: closeDate,
+            shift_date: todayIso,
             drawer_mode: nextMode,
             status: 'OPEN',
             opened_by: profile?.id || null,
@@ -238,7 +262,12 @@ export default function CashClosing() {
   };
 
   const handleSaveOpeningCash = async () => {
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের Opening Cash সেভ করা যাবে।');
+      return;
+    }
     if (openingLocked) return;
+
     const amt = Number(openingCashInput);
     if (openingCashInput === '' || !Number.isFinite(amt) || amt < 0) {
       setError('সঠিক Opening Cash লিখুন।');
@@ -251,7 +280,7 @@ export default function CashClosing() {
 
     try {
       const payload = {
-        [dateColName]: closeDate,
+        [dateColName]: todayIso,
         user_id: profile?.id,
         user_name: currentUserName,
         opening_cash: amt,
@@ -283,6 +312,11 @@ export default function CashClosing() {
   };
 
   const handleSaveFinalCash = async () => {
+    if (!isToday) {
+      setError('শুধু আজকের তারিখের Final Cash জমা বা আপডেট করা যাবে।');
+      return;
+    }
+
     const counted = Number(finalCashInput);
     if (finalCashInput === '' || !Number.isFinite(counted) || counted < 0) {
       setError('ড্রয়ারে গোনা ক্যাশের পরিমাণ লিখুন।');
@@ -296,8 +330,8 @@ export default function CashClosing() {
     try {
       const accountId = closingRow?.user_id || profile?.id;
       const accountName = closingRow?.user_name || currentUserName;
-      const fromIso = `${closeDate}T00:00:00`;
-      const toIso = `${closeDate}T23:59:59.999`;
+      const fromIso = `${todayIso}T00:00:00`;
+      const toIso = `${todayIso}T23:59:59.999`;
 
       let billsQuery = supabase
         .from('bills')
@@ -328,9 +362,8 @@ export default function CashClosing() {
       const computedExpected = Number((openAmt + cashSum).toFixed(2));
       const wasAlreadySubmitted = isSubmitted;
 
-      // NOTE: cash_difference is a generated column in DB; do NOT send it
       const payload = {
-        [dateColName]: closeDate,
+        [dateColName]: todayIso,
         user_id: accountId,
         user_name: accountName,
         opening_cash: openAmt,
@@ -364,10 +397,10 @@ export default function CashClosing() {
           ? 'CASH_CLOSING_RESUBMIT'
           : 'CASH_CLOSING',
         entityType: 'cash_closings',
-        entityId: closingRow?.id || closeDate,
+        entityId: closingRow?.id || todayIso,
         description: `${
           wasAlreadySubmitted ? 'Resubmitted' : 'Submitted'
-        } cash closing for ${closeDate} (${drawerMode})`,
+        } cash closing for ${todayIso} (${drawerMode})`,
         metadata: {
           drawer_mode: drawerMode,
           account_user_id: accountId,
@@ -413,7 +446,7 @@ export default function CashClosing() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isStrictOwner && !openingLocked && (
+          {isStrictOwner && !openingLocked && isToday && (
             <button
               type="button"
               disabled={modeSaving}
@@ -429,8 +462,10 @@ export default function CashClosing() {
 
           <input
             type="date"
+            min={todayIso}
+            max={todayIso}
             value={closeDate}
-            onChange={(e) => setCloseDate(e.target.value)}
+            onChange={(e) => handleDateChange(e.target.value)}
             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
           />
 
@@ -443,6 +478,15 @@ export default function CashClosing() {
           </button>
         </div>
       </div>
+
+      {!isToday && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+          <Lock className="h-4 w-4 shrink-0" />
+          <span>
+            শুধু আজকের ({todayIso}) হিসাবই সেভ বা আপডেট করা যাবে।
+          </span>
+        </div>
+      )}
 
       {message && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
@@ -461,7 +505,6 @@ export default function CashClosing() {
         </p>
       ) : (
         <>
-          {/* জমা দেওয়ার আগে উপরের সামারি কার্ডগুলো লুকানো থাকবে */}
           {isSubmitted && (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -508,13 +551,13 @@ export default function CashClosing() {
               <input
                 type="number"
                 min="0"
-                disabled={openingLocked}
+                disabled={openingLocked || !isToday}
                 value={openingCashInput}
                 onChange={(e) => setOpeningCashInput(e.target.value)}
                 placeholder="Opening Cash (₹)"
                 className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
               />
-              {!openingLocked && (
+              {!openingLocked && isToday && (
                 <button
                   type="button"
                   disabled={savingOpening}
@@ -532,7 +575,7 @@ export default function CashClosing() {
               <h3 className="text-sm font-bold text-slate-900">
                 ২. দিনের শেষে Final Cash আপলোড
               </h3>
-              {isSubmitted && !isEditingFinal && (
+              {isSubmitted && !isEditingFinal && isToday && (
                 <button
                   type="button"
                   onClick={() => setIsEditingFinal(true)}
@@ -567,7 +610,7 @@ export default function CashClosing() {
               </p>
             )}
 
-            {isEditingFinal && (
+            {isEditingFinal && isToday && (
               <div className="flex gap-2">
                 <input
                   type="number"
