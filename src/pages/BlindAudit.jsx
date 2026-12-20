@@ -96,7 +96,6 @@ export default function BlindAudit({ onAuditLockChange }) {
       }
 
       if (!latestShift || String(latestShift.status || '').toUpperCase() !== 'CLOSED') {
-        // দোকান খোলা থাকলে বা কোনো শিফট না থাকলে আগে থেকে অডিট দেখাবে না
         setAudits([]);
         return;
       }
@@ -180,7 +179,6 @@ export default function BlindAudit({ onAuditLockChange }) {
   async function generateEveningAuditsForShift(activeShift) {
     if (!activeShift?.id) return 0;
 
-    // ১. আগে RPC চেষ্টা
     const { data: rpcCount, error: rpcErr } = await supabase.rpc(
       'generate_daily_blind_audits',
       {
@@ -200,20 +198,25 @@ export default function BlindAudit({ onAuditLockChange }) {
       }
     }
 
-    // ২. Fallback: risk-weighted 10 parts per staff
-    const [{ data: staffRows }, { data: partsRows }, { data: recentItems }, { data: pastMismatches }] =
-      await Promise.all([
-        supabase.from('profiles').select('id, role, full_name, email'),
-        supabase
-          .from('parts')
-          .select('id, name, part_name, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price'),
-        supabase.from('bill_items').select('part_id, qty').limit(1000),
-        supabase
-          .from('blind_audits')
-          .select('part_id')
-          .eq('status', 'mismatch_alert')
-          .limit(300),
-      ]);
+    const [
+      { data: staffRows },
+      { data: partsRows },
+      { data: recentItems },
+      { data: pastMismatches },
+    ] = await Promise.all([
+      supabase.from('profiles').select('id, role, full_name, email'),
+      supabase
+        .from('parts')
+        .select(
+          'id, name, part_name, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price'
+        ),
+      supabase.from('bill_items').select('part_id, qty').limit(1000),
+      supabase
+        .from('blind_audits')
+        .select('part_id')
+        .eq('status', 'mismatch_alert')
+        .limit(300),
+    ]);
 
     const targets = (staffRows || []).filter((p) => {
       const r = String(p.role || '').toLowerCase();
@@ -331,7 +334,9 @@ export default function BlindAudit({ onAuditLockChange }) {
     setError('');
     setMessage('');
 
-    const expected = Number(audit.expected_stock ?? audit.system_qty_snapshot ?? 0);
+    const expected = Number(
+      audit.expected_stock ?? audit.system_qty_snapshot ?? 0
+    );
     const discrepancy = counted - expected;
     const status = discrepancy === 0 ? 'matched' : 'mismatch_alert';
 
@@ -341,7 +346,6 @@ export default function BlindAudit({ onAuditLockChange }) {
         .update({
           counted_qty: counted,
           counted_stock: counted,
-          discrepancy,
           counted_by: profile?.id,
           status,
           audited_by: profile?.id,
@@ -434,10 +438,12 @@ export default function BlindAudit({ onAuditLockChange }) {
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
             <div className="space-y-2">
               <p className="font-bold">
-                সতর্কতা: দোকান বন্ধ করলে আজকের শিফট ক্লোজ হবে এবং স্টাফদের জন্য আলাদা ১০টি করে ব্লাইন্ড অডিট তৈরি হবে।
+                সতর্কতা: দোকান বন্ধ করলে আজকের শিফট ক্লোজ হবে এবং স্টাফদের জন্য
+                আলাদা ১০টি করে ব্লাইন্ড অডিট তৈরি হবে।
               </p>
               <p className="text-xs text-rose-800">
-                POS Billing ও Parts আগের মতোই চালু থাকবে। সাবমিট না হওয়া পর্যন্ত কাউকে সিস্টেম স্টক দেখানো হবে না।
+                POS Billing ও Parts আগের মতোই চালু থাকবে। সাবমিট না হওয়া পর্যন্ত
+                কাউকে সিস্টেম স্টক দেখানো হবে না।
               </p>
               <div className="flex gap-2 pt-1">
                 <button
@@ -499,8 +505,9 @@ export default function BlindAudit({ onAuditLockChange }) {
       ) : isShopOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           দোকান খোলা আছে। দিনশেষে{' '}
-          <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span> চাপলে
-          অডিট তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু আছে।)
+          <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span>{' '}
+          চাপলে অডিট তালিকা তৈরি হবে। (POS Billing ও Parts আগের মতোই চালু
+          আছে।)
         </div>
       ) : !isShopClosedAfterOpen ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
@@ -516,15 +523,20 @@ export default function BlindAudit({ onAuditLockChange }) {
         <div className="space-y-3">
           {visibleAudits.map((audit) => {
             const statusLower = String(audit.status || '').toLowerCase();
-            const isPending = statusLower === 'pending' || statusLower === 'assigned';
+            const isPending =
+              statusLower === 'pending' || statusLower === 'assigned';
             const isMismatch = statusLower === 'mismatch_alert';
             const assigneeId = audit.assigned_user_id || audit.staff_id;
             const assigneeName =
-              profileNameMap.get(assigneeId) || audit.audited_by_name || 'Staff';
+              profileNameMap.get(assigneeId) ||
+              audit.audited_by_name ||
+              'Staff';
             const expectedVal = Number(
               audit.expected_stock ?? audit.system_qty_snapshot ?? 0
             );
-            const countedVal = Number(audit.counted_stock ?? audit.counted_qty ?? 0);
+            const countedVal = Number(
+              audit.counted_stock ?? audit.counted_qty ?? 0
+            );
             const computedDiscrepancy =
               audit.discrepancy ?? countedVal - expectedVal;
 
