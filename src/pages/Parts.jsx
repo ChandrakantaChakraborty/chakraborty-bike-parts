@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import { isStrictlyOwner } from '../utils/ownerDeleteGuard';
@@ -129,17 +129,14 @@ export default function Parts() {
   const [orderQtyMap, setOrderQtyMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
 
-  // ছোট বাটন দিয়ে খোলার টগলগুলো (ডিফল্ট বন্ধ)
   const [showToOrderSection, setShowToOrderSection] = useState(false);
   const [showPendingSection, setShowPendingSection] = useState(false);
   const [showDemandSection, setShowDemandSection] = useState(false);
 
-  // ফিল্টার ও সর্টিং
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [sortBy, setSortBy] = useState('recent');
   const [selectedModelFilter, setSelectedModelFilter] = useState('ALL');
 
-  // কাস্টমার ডিমান্ড
   const [demandRequests, setDemandRequests] = useState([]);
   const [demandLogs, setDemandLogs] = useState([]);
   const [demandName, setDemandName] = useState('');
@@ -161,7 +158,6 @@ export default function Parts() {
   const [error, setError] = useState('');
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
 
-  // রেফারেন্স MRP ক্যালকুলেটর (বক্সে অটো বসবে না)
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcMrp, setCalcMrp] = useState('');
   const [calcBuyPct, setCalcBuyPct] = useState('40');
@@ -171,20 +167,42 @@ export default function Parts() {
   const [copiedKey, setCopiedKey] = useState('');
 
   const [scanning, setScanning] = useState(false);
+  const [startingCamera, setStartingCamera] = useState(false);
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
+  const scanLockRef = useRef(false);
   const addFormRef = useRef(null);
   const scannerContainerId = 'parts-qr-scanner';
+
+  const stopScanner = useCallback(async () => {
+    const activeScanner = scannerRef.current;
+    scannerRef.current = null;
+    scanLockRef.current = false;
+    await stopSafeScanner(activeScanner);
+    if (isMountedRef.current) {
+      setScanning(false);
+      setStartingCamera(false);
+    }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     loadInitialData();
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopScanner();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       isMountedRef.current = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       stopSafeScanner(scannerRef.current);
       scannerRef.current = null;
     };
-  }, []);
+  }, [stopScanner]);
 
   async function loadInitialData() {
     setLoading(true);
@@ -276,46 +294,63 @@ export default function Parts() {
     setLoading(false);
   }
 
-  async function stopScanner() {
-    const activeScanner = scannerRef.current;
-    scannerRef.current = null;
-    await stopSafeScanner(activeScanner);
-    if (isMountedRef.current) {
-      setScanning(false);
-    }
-  }
-
   async function startScanner() {
-    if (scanning) return;
-    setScanning(true);
+    if (scanning || startingCamera) return;
     setError('');
+    setMessage('');
+
+    if (!window.isSecureContext && location.hostname !== 'localhost') {
+      setError('ক্যামেরা চালানোর জন্য HTTPS সংযোগ প্রয়োজন।');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('এই ব্রাউজারে ক্যামেরা সাপোর্ট নেই।');
+      return;
+    }
+
+    setStartingCamera(true);
+    setScanning(true);
 
     await stopSafeScanner(scannerRef.current);
     scannerRef.current = null;
+    scanLockRef.current = false;
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, 160));
     if (!isMountedRef.current) return;
 
     const instance = await startSafeScanner(
       scannerContainerId,
-      (decodedText) => {
+      async (decodedText) => {
+        if (scanLockRef.current) return;
         const cleaned = String(decodedText || '').trim();
         if (!cleaned) return;
+
+        scanLockRef.current = true;
         setForm((prev) => ({
           ...prev,
           barcode: cleaned,
           sku: prev.sku || cleaned,
           part_number: prev.part_number || cleaned,
         }));
-        stopScanner();
+        setMessage(`বারকোড স্ক্যান হয়েছে: ${cleaned} — বক্সে বসে গেছে।`);
+        await stopScanner();
       },
       (friendlyError) => {
         if (!isMountedRef.current) return;
-        setError(
-          friendlyError ||
-            'ক্যামেরা চালু করা যায়নি। অনুমতি দেওয়া আছে কি না চেক করো।'
-        );
+        const msg = String(friendlyError || '');
+        if (/permission|notallowed/i.test(msg)) {
+          setError(
+            'ক্যামেরা পারমিশন দেওয়া নেই। ব্রাউজার/ফোনের Settings থেকে Camera Allow করুন।'
+          );
+        } else {
+          setError(
+            msg ||
+              'ক্যামেরা চালু করা যায়নি। অনুমতি দেওয়া আছে কি না চেক করো।'
+          );
+        }
         setScanning(false);
+        setStartingCamera(false);
       }
     );
 
@@ -325,6 +360,7 @@ export default function Parts() {
     }
 
     scannerRef.current = instance;
+    setStartingCamera(false);
     if (!instance) {
       setScanning(false);
     }
@@ -365,7 +401,7 @@ export default function Parts() {
     } else {
       setParts((prev) => [data, ...prev]);
       setForm(EMPTY_FORM);
-      setMessage('নতুন পার্টস ও সব তথ্য ক্লাউডে সেভ হয়েছে।');
+      setMessage('নতুন পার্টস ও বারকোড ক্লাউডে সেভ হয়েছে।');
       await logActivity('ADD_PART', `Added part ${partName}`);
     }
     setSaving(false);
@@ -481,7 +517,6 @@ export default function Parts() {
       return;
     }
 
-    // SQL-এ wishlist/to_order না থাকলে pending + ordered_qty:0 fallback
     let res = await supabase
       .from('stock_orders')
       .insert([
@@ -960,7 +995,6 @@ export default function Parts() {
     return map;
   }, [normalizedParts]);
 
-  // hero / Hero ডুপ্লিকেট একসাথে মিশিয়ে নতুন মডেল অটো নেওয়া
   const uniqueBikeModels = useMemo(() => {
     const map = new Map();
     normalizedParts.forEach((p) => {
@@ -1161,7 +1195,6 @@ export default function Parts() {
           </div>
         )}
 
-        {/* ১. ছোট বাটনে ক্লিক করলে খুলবে: "অর্ডার দিতে হবে" লিস্ট */}
         {showToOrderSection && (
           <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1246,7 +1279,6 @@ export default function Parts() {
           </div>
         )}
 
-        {/* ২. ছোট বাটনে ক্লিক করলে খুলবে: অর্ডার দেওয়া মাল */}
         {showPendingSection && (
           <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1328,7 +1360,6 @@ export default function Parts() {
           </div>
         )}
 
-        {/* ৩. কাস্টমার ডিমান্ড সেকশন */}
         {showDemandSection && (
           <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1466,7 +1497,6 @@ export default function Parts() {
           </div>
         )}
 
-        {/* ৪. নতুন পার্টস যুক্ত করুন ফর্ম */}
         <form
           ref={addFormRef}
           onSubmit={handleAddPart}
@@ -1499,31 +1529,42 @@ export default function Parts() {
             <div className="flex gap-1.5">
               <input
                 type="text"
-                placeholder="বারকোড / SKU"
+                placeholder="বারকোড স্ক্যান করুন বা লিখুন"
                 value={form.barcode}
                 onChange={(e) => setForm({ ...form, barcode: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
               <button
                 type="button"
+                disabled={startingCamera}
                 onClick={scanning ? stopScanner : startScanner}
-                className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-slate-700"
-                title="Scan Barcode"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                title="বারকোড স্ক্যান করুন"
               >
                 {scanning ? (
-                  <X className="h-4 w-4" />
+                  <>
+                    <X className="h-4 w-4" />
+                    বন্ধ
+                  </>
                 ) : (
-                  <Camera className="h-4 w-4" />
+                  <>
+                    <Camera className="h-4 w-4 text-blue-600" />
+                    {startingCamera ? 'খুলছে...' : 'স্ক্যান'}
+                  </>
                 )}
               </button>
             </div>
           </div>
 
           {scanning && (
-            <div
-              id={scannerContainerId}
-              className="min-h-[200px] overflow-hidden rounded-lg border border-slate-300 bg-slate-950"
-            />
+            <div className="overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
+              {startingCamera && (
+                <p className="py-2 text-center text-xs text-slate-300">
+                  বারকোড ক্যামেরা চালু হচ্ছে...
+                </p>
+              )}
+              <div id={scannerContainerId} className="min-h-[200px] w-full" />
+            </div>
           )}
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1631,7 +1672,6 @@ export default function Parts() {
           </button>
         </form>
 
-        {/* ৫. সার্চ, বাইক মডেল ফিল্টার ও সর্টিং বার */}
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <div className="relative min-w-[200px] flex-1">
@@ -1691,7 +1731,6 @@ export default function Parts() {
           </div>
         </div>
 
-        {/* ৬. পার্টস লিস্ট */}
         {loading ? (
           <p className="py-6 text-center text-sm text-slate-500">
             লোড হচ্ছে...
