@@ -98,12 +98,14 @@ export default function CashClosing() {
     setError('');
 
     try {
-      const { data: shiftRow } = await supabase
+      const { data: shiftRows } = await supabase
         .from('shop_shifts')
-        .select('id, shift_date, drawer_mode')
+        .select('id, shift_date, drawer_mode, status')
         .eq('shift_date', closeDate)
-        .maybeSingle();
+        .order('id', { ascending: false })
+        .limit(1);
 
+      const shiftRow = shiftRows?.[0] || null;
       const activeMode =
         shiftRow?.drawer_mode === 'shared' ? 'shared' : 'separate';
       setDrawerMode(activeMode);
@@ -189,13 +191,37 @@ export default function CashClosing() {
     setMessage('');
 
     try {
-      const { error: upErr } = await supabase
+      const { data: existingRows, error: findErr } = await supabase
         .from('shop_shifts')
-        .upsert(
-          { shift_date: closeDate, drawer_mode: nextMode },
-          { onConflict: 'shift_date' }
-        );
-      if (upErr) throw upErr;
+        .select('id, status')
+        .eq('shift_date', closeDate)
+        .order('id', { ascending: false })
+        .limit(1);
+      if (findErr) throw findErr;
+
+      const existingShift = existingRows?.[0] || null;
+
+      if (existingShift?.id) {
+        const { error: updErr } = await supabase
+          .from('shop_shifts')
+          .update({
+            drawer_mode: nextMode,
+            status: existingShift.status || 'OPEN',
+          })
+          .eq('id', existingShift.id);
+        if (updErr) throw updErr;
+      } else {
+        const { error: insErr } = await supabase.from('shop_shifts').insert([
+          {
+            shift_date: closeDate,
+            drawer_mode: nextMode,
+            status: 'OPEN',
+            opened_by: profile?.id || null,
+            opened_at: new Date().toISOString(),
+          },
+        ]);
+        if (insErr) throw insErr;
+      }
 
       setDrawerMode(nextMode);
       setMessage(
