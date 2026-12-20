@@ -66,17 +66,37 @@ export default function BlindAudit({ onAuditLockChange }) {
   const isShopClosedAfterOpen =
     Boolean(shift?.id) && shiftStatusUpper === 'CLOSED';
 
-  // দোকান বন্ধ থাকলেও POS/Parts আটকাবে না; শুধু audit lock flag false রাখা হয়েছে
+  // Role নির্বিশেষে (Owner/Super Admin/Staff) অডিট বাকি থাকলে অন্য ট্যাবে লক হবে
+  const hasPendingAudit = useMemo(() => {
+    if (!isShopClosedAfterOpen || !profile?.id) return false;
+
+    if (isPrivileged) {
+      return audits.some((a) => {
+        const statusLower = String(a.status || '').toLowerCase();
+        return statusLower === 'pending' || statusLower === 'assigned';
+      });
+    }
+
+    return audits.some((a) => {
+      const assigneeId = a.assigned_user_id || a.staff_id;
+      const statusLower = String(a.status || '').toLowerCase();
+      return (
+        assigneeId === profile.id &&
+        (statusLower === 'pending' || statusLower === 'assigned')
+      );
+    });
+  }, [isShopClosedAfterOpen, profile?.id, isPrivileged, audits]);
+
   useEffect(() => {
     if (typeof onAuditLockChange === 'function') {
-      onAuditLockChange(false);
+      onAuditLockChange(hasPendingAudit);
     }
     return () => {
       if (typeof onAuditLockChange === 'function') {
         onAuditLockChange(false);
       }
     };
-  }, [onAuditLockChange]);
+  }, [hasPendingAudit, onAuditLockChange]);
 
   const loadAudits = useCallback(async () => {
     if (!profile?.id) return;
@@ -444,6 +464,16 @@ export default function BlindAudit({ onAuditLockChange }) {
           </button>
         </div>
       </div>
+
+      {hasPendingAudit && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+          <Lock className="h-4 w-4 shrink-0" />
+          <span>
+            আজকের স্টক গণনার সব আইটেম জমা না দেওয়া পর্যন্ত অন্য ট্যাবে যাওয়া
+            যাবে না।
+          </span>
+        </div>
+      )}
 
       {confirmCloseOpen && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
