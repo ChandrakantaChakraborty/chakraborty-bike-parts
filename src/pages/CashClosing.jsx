@@ -57,32 +57,37 @@ export default function CashClosing() {
           closingRow.closing_cash !== undefined))
   );
 
+  const targetAccountId = closingRow?.user_id || profile?.id;
+
   const expectedCash = useMemo(() => {
     const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
     return Number((openAmt + Number(cashBillsTotal || 0)).toFixed(2));
   }, [openingCashInput, closingRow?.opening_cash, cashBillsTotal]);
 
-  const fetchClosingForDate = useCallback(async (dateVal, activeMode, isPriv, userId) => {
-    const candidates = ['close_date', 'closing_date', 'shift_date'];
-    for (const col of candidates) {
-      let q = supabase.from('cash_closings').select('*').eq(col, dateVal);
-      if (activeMode === 'separate' && !isPriv) {
-        q = q.eq('user_id', userId);
-      }
-      const { data, error: qErr } = await q
-        .order('created_at', { ascending: false })
-        .limit(1);
+  const fetchClosingForDate = useCallback(
+    async (dateVal, activeMode, isPriv, userId) => {
+      const candidates = ['close_date', 'closing_date', 'shift_date'];
+      for (const col of candidates) {
+        let q = supabase.from('cash_closings').select('*').eq(col, dateVal);
+        if (activeMode === 'separate' && !isPriv) {
+          q = q.eq('user_id', userId);
+        }
+        const { data, error: qErr } = await q
+          .order('created_at', { ascending: false })
+          .limit(1);
 
-      if (!qErr) {
-        return { row: data?.[0] || null, colName: col };
+        if (!qErr) {
+          return { row: data?.[0] || null, colName: col };
+        }
+        const msg = String(qErr.message || '').toLowerCase();
+        if (!msg.includes('does not exist') && !msg.includes('schema cache')) {
+          throw qErr;
+        }
       }
-      const msg = String(qErr.message || '').toLowerCase();
-      if (!msg.includes('does not exist') && !msg.includes('schema cache')) {
-        throw qErr;
-      }
-    }
-    return { row: null, colName: 'close_date' };
-  }, []);
+      return { row: null, colName: 'close_date' };
+    },
+    []
+  );
 
   const loadCashData = useCallback(async () => {
     if (!profile?.id) return;
@@ -100,6 +105,17 @@ export default function CashClosing() {
         shiftRow?.drawer_mode === 'shared' ? 'shared' : 'separate';
       setDrawerMode(activeMode);
 
+      const { row: current, colName } = await fetchClosingForDate(
+        closeDate,
+        activeMode,
+        isPrivilegedViewer,
+        profile.id
+      );
+      setDateColName(colName);
+      setClosingRow(current);
+
+      const accountForBills = current?.user_id || profile.id;
+
       const fromIso = `${closeDate}T00:00:00`;
       const toIso = `${closeDate}T23:59:59.999`;
 
@@ -109,8 +125,9 @@ export default function CashClosing() {
         .gte('created_at', fromIso)
         .lte('created_at', toIso);
 
-      if (activeMode === 'separate' && !isPrivilegedViewer) {
-        billsQuery = billsQuery.eq('created_by', profile.id);
+      // Separate drawer mode-এ যে অ্যাকাউন্টের ক্যাশ জমা হচ্ছে, তার বিলই গণনা হবে
+      if (activeMode === 'separate' && accountForBills) {
+        billsQuery = billsQuery.eq('created_by', accountForBills);
       }
 
       const { data: billsData, error: billsErr } = await billsQuery;
@@ -132,15 +149,6 @@ export default function CashClosing() {
       setCashBillsTotal(Number(cashSum.toFixed(2)));
       setUpiTotal(Number(upiSum.toFixed(2)));
       setDueTotal(Number(dueSum.toFixed(2)));
-
-      const { row: current, colName } = await fetchClosingForDate(
-        closeDate,
-        activeMode,
-        isPrivilegedViewer,
-        profile.id
-      );
-      setDateColName(colName);
-      setClosingRow(current);
 
       if (current) {
         const openVal = Number(current.opening_cash ?? 0);
@@ -259,16 +267,47 @@ export default function CashClosing() {
     setMessage('');
 
     try {
+      const accountId = closingRow?.user_id || profile?.id;
+      const fromIso = `${closeDate}T00:00:00`;
+      const toIso = `${closeDate}T23:59:59.999`;
+
+      let billsQuery = supabase
+        .from('bills')
+        .select('payment_method, paid_amount, due_amount')
+        .gte('created_at', fromIso)
+        .lte('created_at', toIso);
+
+      if (drawerMode === 'separate' && accountId) {
+        billsQuery = billsQuery.eq('created_by', accountId);
+      }
+
+      const { data: billsData, error: billsErr } = await billsQuery;
+      if (billsErr) throw billsErr;
+
+      let cashSum = 0;
+      let upiSum = 0;
+      let dueSum = 0;
+      for (const b of billsData || []) {
+        const method = String(b.payment_method || '').toLowerCase();
+        const paid = Number(b.paid_amount || 0);
+        const due = Number(b.due_amount || 0);
+        if (method === 'cash') cashSum += paid;
+        if (method === 'upi') upiSum += paid;
+        dueSum += due;
+      }
+
       const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
+      const computedExpected = Number((openAmt + cashSum).toFixed(2));
+
       // NOTE: cash_difference is a generated column in DB; do NOT send it
       const payload = {
         [dateColName]: closeDate,
-        user_id: closingRow?.user_id || profile?.id,
+        user_id: accountId,
         opening_cash: openAmt,
         closing_cash: counted,
-        expected_cash: expectedCash,
-        upi_total: upiTotal,
-        due_total: dueTotal,
+        expected_cash: computedExpected,
+        upi_total: Number(upiSum.toFixed(2)),
+        due_total: Number(dueSum.toFixed(2)),
         drawer_mode: drawerMode,
         status: 'submitted',
         closed_at: new Date().toISOString(),
@@ -297,12 +336,16 @@ export default function CashClosing() {
         description: `Cash closing submitted for ${closeDate} (${drawerMode})`,
         metadata: {
           drawer_mode: drawerMode,
+          account_user_id: accountId,
           opening_cash: openAmt,
           closing_cash: counted,
-          expected_cash: expectedCash,
+          expected_cash: computedExpected,
         },
       });
 
+      setCashBillsTotal(Number(cashSum.toFixed(2)));
+      setUpiTotal(Number(upiSum.toFixed(2)));
+      setDueTotal(Number(dueSum.toFixed(2)));
       setMessage('ফাইনাল ক্যাশ সংরক্ষিত হয়েছে। ধন্যবাদ।');
       await loadCashData();
     } catch (err) {
@@ -379,32 +422,35 @@ export default function CashClosing() {
         </p>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-xs text-slate-500">Opening Cash</p>
-              <p className="text-base font-extrabold text-slate-900">
-                ₹{Number(openingCashInput || 0).toFixed(0)}
-              </p>
+          {/* জমা দেওয়ার আগে উপরের সামারি কার্ডগুলো লুকানো থাকবে */}
+          {isSubmitted && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-xs text-slate-500">Opening Cash</p>
+                <p className="text-base font-extrabold text-slate-900">
+                  ₹{Number(openingCashInput || 0).toFixed(0)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-xs text-slate-500">Cash Bills</p>
+                <p className="text-base font-extrabold text-blue-700">
+                  ₹{cashBillsTotal.toFixed(0)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-xs text-slate-500">Due (বাকি)</p>
+                <p className="text-base font-extrabold text-rose-600">
+                  ₹{dueTotal.toFixed(0)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-xs text-slate-500">Expected Cash</p>
+                <p className="text-base font-extrabold text-slate-900">
+                  ₹{expectedCash.toFixed(0)}
+                </p>
+              </div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-xs text-slate-500">Cash Bills</p>
-              <p className="text-base font-extrabold text-blue-700">
-                ₹{cashBillsTotal.toFixed(0)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-xs text-slate-500">Due (বাকি)</p>
-              <p className="text-base font-extrabold text-rose-600">
-                ₹{dueTotal.toFixed(0)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-xs text-slate-500">Expected Cash</p>
-              <p className="text-base font-extrabold text-slate-900">
-                {isSubmitted ? `₹${expectedCash.toFixed(0)}` : 'গণনার পর দেখাবে'}
-              </p>
-            </div>
-          </div>
+          )}
 
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between">
