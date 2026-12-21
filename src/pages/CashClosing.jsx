@@ -40,7 +40,13 @@ function isCashPayment(method) {
 
 function isUpiPayment(method) {
   const m = String(method || '').trim().toLowerCase();
-  return m === 'upi' || m.includes('upi') || m.includes('qr') || m.includes('gpay') || m.includes('phonepe');
+  return (
+    m === 'upi' ||
+    m.includes('upi') ||
+    m.includes('qr') ||
+    m.includes('gpay') ||
+    m.includes('phonepe')
+  );
 }
 
 export default function CashClosing() {
@@ -146,18 +152,21 @@ export default function CashClosing() {
       // 2. Old Due Received (strictly cash only; UPI due payments excluded)
       let cashDueReceived = 0;
       try {
-        let dueQuery = supabase
+        const { data: dueRows, error: dueErr } = await supabase
           .from('due_payments')
           .select('amount, payment_method, collected_by, created_by, received_by')
           .gte('created_at', fromIso)
           .lte('created_at', toIso);
 
-        const { data: dueRows, error: dueErr } = await dueQuery;
         if (!dueErr && Array.isArray(dueRows)) {
           for (const row of dueRows) {
             const collector =
               row.collected_by || row.received_by || row.created_by;
-            if (activeMode === 'separate' && accountId && collector !== accountId) {
+            if (
+              activeMode === 'separate' &&
+              accountId &&
+              collector !== accountId
+            ) {
               continue;
             }
             if (isCashPayment(row.payment_method)) {
@@ -172,13 +181,12 @@ export default function CashClosing() {
       // 3. Cash Expenses (strictly cash only)
       let cashExpense = 0;
       try {
-        let expQuery = supabase
+        const { data: expRows, error: expErr } = await supabase
           .from('expenses')
           .select('amount, payment_method, created_by, user_id')
           .gte('created_at', fromIso)
           .lte('created_at', toIso);
 
-        const { data: expRows, error: expErr } = await expQuery;
         if (!expErr && Array.isArray(expRows)) {
           for (const row of expRows) {
             const actor = row.created_by || row.user_id;
@@ -206,12 +214,10 @@ export default function CashClosing() {
   );
 
   const expectedCash = useMemo(() => {
-    if (
-      !isToday &&
-      closingRow?.expected_cash !== null &&
-      closingRow?.expected_cash !== undefined
-    ) {
-      return Number(closingRow.expected_cash);
+    const savedExpected =
+      closingRow?.system_expected_cash ?? closingRow?.expected_cash;
+    if (!isToday && savedExpected !== null && savedExpected !== undefined) {
+      return Number(savedExpected);
     }
     const openAmt = Number(openingCashInput || closingRow?.opening_cash || 0);
     return Number(
@@ -224,6 +230,7 @@ export default function CashClosing() {
     );
   }, [
     isToday,
+    closingRow?.system_expected_cash,
     closingRow?.expected_cash,
     closingRow?.opening_cash,
     openingCashInput,
@@ -327,11 +334,9 @@ export default function CashClosing() {
         const openVal = Number(current.opening_cash ?? 0);
         setOpeningCashInput(String(openVal));
         setOpeningLocked(openVal > 0 || Boolean(current.opening_locked));
-        if (
-          current.closing_cash !== null &&
-          current.closing_cash !== undefined
-        ) {
-          setFinalCashInput(String(current.closing_cash));
+        const savedActual = current.closing_cash ?? current.actual_cash;
+        if (savedActual !== null && savedActual !== undefined) {
+          setFinalCashInput(String(savedActual));
         } else {
           setFinalCashInput('');
         }
@@ -489,7 +494,9 @@ export default function CashClosing() {
         await executeDrawerModeToggle();
       } else if (purpose === 'UNLOCK_CLOSING') {
         setOwnerOverrideUnlocked(true);
-        setMessage('Owner পাসওয়ার্ড যাচাই হয়েছে। এখন Final Cash এডিট করতে পারবেন।');
+        setMessage(
+          'Owner পাসওয়ার্ড যাচাই হয়েছে। এখন Final Cash এডিট করতে পারবেন।'
+        );
       }
     } catch {
       setAuthError('পাসওয়ার্ড যাচাই করা যায়নি।');
@@ -516,13 +523,19 @@ export default function CashClosing() {
     setMessage('');
 
     try {
+      // NOT NULL constraints safe defaults on initial opening save
       const payload = {
         [dateColName]: todayIso,
         user_id: profile?.id,
         user_name: currentUserName,
         opening_cash: amt,
         opening_locked: true,
+        system_expected_cash: amt,
+        expected_cash: amt,
+        actual_cash: 0,
+        difference: 0,
         drawer_mode: drawerMode,
+        status: 'open',
       };
 
       if (closingRow?.id) {
@@ -612,6 +625,8 @@ export default function CashClosing() {
         cash_due_received: breakdown.cashDueReceived,
         cash_expense: breakdown.cashExpense,
         closing_cash: counted,
+        actual_cash: counted,
+        system_expected_cash: computedExpected,
         expected_cash: computedExpected,
         difference: diff,
         upi_total: breakdown.upiSum,
@@ -655,8 +670,10 @@ export default function CashClosing() {
           cash_sales: breakdown.cashSales,
           cash_due_received: breakdown.cashDueReceived,
           cash_expense: breakdown.cashExpense,
+          system_expected_cash: computedExpected,
           expected_cash: computedExpected,
           closing_cash: counted,
+          actual_cash: counted,
           difference: diff,
           upi_excluded: breakdown.upiSum,
           due_excluded: breakdown.dueSum,
@@ -698,7 +715,7 @@ export default function CashClosing() {
       ? Number(closingRow.cash_expense || 0)
       : cashExpenseTotal;
   const displayedActualCash = Number(
-    closingRow?.closing_cash ?? finalCashInput ?? 0
+    closingRow?.closing_cash ?? closingRow?.actual_cash ?? finalCashInput ?? 0
   );
   const diffAfterSubmit = Number(
     (displayedActualCash - expectedCash).toFixed(2)
@@ -787,7 +804,8 @@ export default function CashClosing() {
                 : 'border border-blue-200 bg-blue-50 text-blue-900'
             }`}
           >
-            <Users className="h-3.5 w-3.5" /> Owner মাস্টার চার্ট ({allClosingsForDate.length})
+            <Users className="h-3.5 w-3.5" /> Owner মাস্টার চার্ট (
+            {allClosingsForDate.length})
           </button>
         )}
       </div>
@@ -819,7 +837,8 @@ export default function CashClosing() {
 
             <div className="mt-4 space-y-3">
               <p className="text-xs text-slate-500">
-                অ্যাকাউন্ট: <strong className="text-slate-800">{profile?.email}</strong>
+                অ্যাকাউন্ট:{' '}
+                <strong className="text-slate-800">{profile?.email}</strong>
               </p>
               <input
                 type="password"
@@ -895,34 +914,43 @@ export default function CashClosing() {
             <tbody>
               {myHistoryRows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                  <td
+                    colSpan={5}
+                    className="px-3 py-6 text-center text-slate-500"
+                  >
                     আপনার পুরনো কোনো ক্যাশ ক্লোজিং রেকর্ড পাওয়া যায়নি।
                   </td>
                 </tr>
               ) : (
-                myHistoryRows.map((row) => (
-                  <tr key={row.id} className="border-b border-slate-100">
-                    <td className="px-3 py-2 font-semibold text-slate-900">
-                      {row.close_date || row.closing_date || row.shift_date || '—'}
-                    </td>
-                    <td className="px-3 py-2 text-slate-700">
-                      {row.drawer_mode === 'shared' ? 'Shared' : 'Separate'}
-                    </td>
-                    <td className="px-3 py-2 text-slate-800">
-                      ₹{formatMoney(row.opening_cash)}
-                    </td>
-                    <td className="px-3 py-2 font-bold text-slate-900">
-                      {row.closing_cash !== null && row.closing_cash !== undefined
-                        ? `₹${formatMoney(row.closing_cash)}`
-                        : '—'}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
-                        <Lock className="h-3 w-3" /> Read-only
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                myHistoryRows.map((row) => {
+                  const actualVal = row.closing_cash ?? row.actual_cash;
+                  return (
+                    <tr key={row.id} className="border-b border-slate-100">
+                      <td className="px-3 py-2 font-semibold text-slate-900">
+                        {row.close_date ||
+                          row.closing_date ||
+                          row.shift_date ||
+                          '—'}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700">
+                        {row.drawer_mode === 'shared' ? 'Shared' : 'Separate'}
+                      </td>
+                      <td className="px-3 py-2 text-slate-800">
+                        ₹{formatMoney(row.opening_cash)}
+                      </td>
+                      <td className="px-3 py-2 font-bold text-slate-900">
+                        {actualVal !== null && actualVal !== undefined
+                          ? `₹${formatMoney(actualVal)}`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                          <Lock className="h-3 w-3" /> Read-only
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -942,12 +970,17 @@ export default function CashClosing() {
               );
               const rExp = Number(row.cash_expense ?? cashExpenseTotal ?? 0);
               const rExpected = Number(
-                row.expected_cash ?? rOpen + rSales + rDueRec - rExp
+                row.system_expected_cash ??
+                  row.expected_cash ??
+                  rOpen + rSales + rDueRec - rExp
               );
-              const rActual = Number(row.closing_cash || 0);
+              const rawActual = row.closing_cash ?? row.actual_cash;
+              const rActual = Number(rawActual || 0);
               const rDiff = Number((rActual - rExpected).toFixed(2));
               const isRowSubmitted =
-                row.closing_cash !== null && row.closing_cash !== undefined;
+                row.status === 'submitted' ||
+                row.status === 'closed' ||
+                Boolean(row.closed_at);
 
               return (
                 <div
@@ -1048,7 +1081,8 @@ export default function CashClosing() {
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                  Owner বিস্তারিত ক্যাশ চার্ট ({drawerMode === 'shared' ? 'Shared' : currentUserName})
+                  Owner বিস্তারিত ক্যাশ চার্ট (
+                  {drawerMode === 'shared' ? 'Shared' : currentUserName})
                 </h3>
                 {isSubmitted &&
                   (diffAfterSubmit === 0 ? (
@@ -1057,7 +1091,8 @@ export default function CashClosing() {
                     </span>
                   ) : diffAfterSubmit < 0 ? (
                     <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-800">
-                      ⚠️ কম আছে (Short): ₹{formatMoney(Math.abs(diffAfterSubmit))}
+                      ⚠️ কম আছে (Short): ₹
+                      {formatMoney(Math.abs(diffAfterSubmit))}
                     </span>
                   ) : (
                     <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-800">
