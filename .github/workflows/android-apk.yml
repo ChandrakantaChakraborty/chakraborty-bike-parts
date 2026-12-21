@@ -31,6 +31,7 @@ jobs:
           VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
         run: |
           npm ci
+          npm install --no-save @capacitor/core @capacitor/filesystem @capacitor/share
           npm run build
 
       - name: Setup Capacitor Android
