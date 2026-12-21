@@ -426,9 +426,7 @@ export default function PosBilling() {
     }
 
     if (isBelowMinPrice && !adminPinApproved) {
-      setError(
-        "⚠️ এই মূল্যে বিক্রি করা সম্ভব নয়! অনুমোদিত সীমার চেয়ে বেশি ছাড় দেওয়া হচ্ছে। (কাস্টমার বাকি রাখলে নিচের 'বাকিতে বিক্রি' বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)"
-      );
+      setError('এই মূল্যে বিক্রি করা সম্ভব নয়! অনুমোদিত সীমার চেয়ে বেশি ছাড় দেওয়া হচ্ছে।');
       return;
     }
 
@@ -893,7 +891,8 @@ export default function PosBilling() {
         {isBelowMinPrice && !adminPinApproved && (
           <div className="mt-3 space-y-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800">
             <p className="font-bold">
-              ⚠️ এই মূল্যে বিক্রি করা সম্ভব নয়! অনুমোদিত সীমার চেয়ে বেশি ছাড় দেওয়া হচ্ছে। (কাস্টমার বাকি রাখলে নিচের &apos;বাকিতে বিক্রি&apos; বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)
+              ⚠️ এই মূল্যে বিক্রি করা সম্ভব নয়! অনুমোদিত সীমার চেয়ে বেশি ছাড় দেওয়া হচ্ছে।
+              (কাস্টমার বাকি রাখলে নিচের &apos;বাকিতে বিক্রি&apos; বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)
             </p>
             <button
               type="button"
@@ -990,4 +989,3 @@ export default function PosBilling() {
     </div>
   );
 }
-```[cite: 3]
