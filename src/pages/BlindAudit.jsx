@@ -11,8 +11,21 @@ import {
   Eye,
   Users,
   UserCheck,
+  Settings,
+  LogIn,
+  LogOut,
+  History,
+  X,
+  ShieldCheck,
 } from 'lucide-react';
 import { recordActivityLog } from '../services/auditService';
+
+const AUDIT_SETTINGS_STORAGE_KEY = 'ck_audit_settings_v1';
+const DEFAULT_AUDIT_SETTINGS = {
+  auditItemCount: 3, // 0 - 10
+  minPriceForAudit: 200, // ₹
+  ownerPin: '1234', // Owner PIN / Password (env override supported)
+};
 
 function todayIsoLocal() {
   const d = new Date();
@@ -22,35 +35,93 @@ function todayIsoLocal() {
   return `${y}-${m}-${day}`;
 }
 
+function formatTimeLocal(isoOrTs) {
+  if (!isoOrTs) return '—';
+  const dt = new Date(isoOrTs);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function getExpectedOwnerPin() {
+  const envPin =
+    import.meta?.env?.VITE_OWNER_AUDIT_PIN ||
+    import.meta?.env?.VITE_OWNER_PASSWORD;
+  return envPin ? String(envPin).trim() : DEFAULT_AUDIT_SETTINGS.ownerPin;
+}
+
+function loadAuditSettings() {
+  try {
+    const raw = localStorage.getItem(AUDIT_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_AUDIT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    const countNum = Number(parsed?.auditItemCount);
+    const priceNum = Number(parsed?.minPriceForAudit);
+    return {
+      auditItemCount: Number.isFinite(countNum)
+        ? Math.min(10, Math.max(0, Math.round(countNum)))
+        : DEFAULT_AUDIT_SETTINGS.auditItemCount,
+      minPriceForAudit: Number.isFinite(priceNum)
+        ? Math.max(0, priceNum)
+        : DEFAULT_AUDIT_SETTINGS.minPriceForAudit,
+    };
+  } catch {
+    return { ...DEFAULT_AUDIT_SETTINGS };
+  }
+}
+
 function pickRiskWeightedParts(
   parts,
   billItems = [],
   pastMismatches = new Set(),
-  count = 10
+  count = 3,
+  minPrice = 200
 ) {
+  if (!count || count <= 0) return [];
+
   const salesMap = new Map();
   for (const item of billItems) {
     const key = item.part_id;
     salesMap.set(key, (salesMap.get(key) || 0) + Number(item.qty || 0));
   }
 
-  const scored = (parts || []).map((p) => {
+  const eligible = (parts || []).filter((p) => {
     const price = Number(
-      p.cost_price ?? p.purchase_price ?? p.retail_price ?? 0
+      p.retail_price ?? p.cost_price ?? p.purchase_price ?? p.price ?? 0
+    );
+    return price >= minPrice;
+  });
+
+  const poolSource = eligible.length > 0 ? eligible : parts || [];
+
+  const scored = poolSource.map((p) => {
+    const price = Number(
+      p.cost_price ?? p.purchase_price ?? p.retail_price ?? p.price ?? 0
     );
     const soldQty = salesMap.get(p.id) || 0;
     const mismatchBonus = pastMismatches.has(p.id) ? 25 : 0;
     const priceWeight = Math.min(30, price / 50);
     const salesWeight = Math.min(25, soldQty * 2);
-    const jitter = Math.random() * 45;
+    const lastAuditedMs = p.last_audited_at
+      ? new Date(p.last_audited_at).getTime()
+      : 0;
+    const staleBonus =
+      !lastAuditedMs || Number.isNaN(lastAuditedMs)
+        ? 15
+        : Math.min(15, (Date.now() - lastAuditedMs) / (1000 * 60 * 60 * 24 * 3));
+    const jitter = Math.random() * 35;
+
     return {
       part: p,
-      score: priceWeight + salesWeight + mismatchBonus + jitter,
+      score: priceWeight + salesWeight + mismatchBonus + staleBonus + jitter,
     };
   });
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, count).map((x) => x.part);
+  return scored.slice(0, Math.min(count, scored.length)).map((x) => x.part);
 }
 
 export default function BlindAudit({ onAuditLockChange }) {
@@ -63,13 +134,38 @@ export default function BlindAudit({ onAuditLockChange }) {
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const isToday = selectedDate === todayIso;
 
+  // Owner Audit Settings (PIN protected)
+  const [auditSettings, setAuditSettings] = useState(() => loadAuditSettings());
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [settingsUnlocked, setSettingsUnlocked] = useState(false);
+  const [settingsPanelOpen, setSettingsPanelOpen] = useState(false);
+  const [draftCount, setDraftCount] = useState(auditSettings.auditItemCount);
+  const [draftMinPrice, setDraftMinPrice] = useState(
+    auditSettings.minPriceForAudit
+  );
+
+  // Attendance (Check-In / Check-Out)
+  const [attendanceList, setAttendanceList] = useState([]);
+  const [myAttendance, setMyAttendance] = useState(null);
+  const [attendanceLoading, setAttendanceLoading] = useState(false);
+
+  // Shift & Audits
   const [shift, setShift] = useState(null);
   const [audits, setAudits] = useState([]);
+  const [historyAudits, setHistoryAudits] = useState([]);
   const [staffProfiles, setStaffProfiles] = useState([]);
-  const [viewMode, setViewMode] = useState('MY'); // 'MY' | 'ALL' (Owner/Super Admin toggle)
+  const [viewMode, setViewMode] = useState('MY'); // 'MY' | 'ALL' | 'HISTORY'
   const [selectedStaffFilter, setSelectedStaffFilter] = useState('ALL');
   const [counts, setCounts] = useState({});
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+
+  // Blind Audit Check-Out Modal
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [checkoutItems, setCheckoutItems] = useState([]);
+  const [checkoutCounts, setCheckoutCounts] = useState({});
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [shiftLoading, setShiftLoading] = useState(false);
@@ -84,29 +180,64 @@ export default function BlindAudit({ onAuditLockChange }) {
   const isShopClosedForSelectedDate =
     Boolean(shift?.id) && shiftStatusUpper === 'CLOSED';
 
+  const isMyAttendanceLocked = Boolean(myAttendance?.is_locked);
+  const hasCheckedInToday = Boolean(myAttendance?.check_in_at);
+  const hasCheckedOutToday = Boolean(myAttendance?.check_out_at);
+
   // Shudhu NIJER (profile.id) pending audit thaklei navigation lock hobe
   const hasPendingAudit = useMemo(() => {
     if (!isToday || !isShopClosedToday || !profile?.id) return false;
     return audits.some((a) => {
       const assigneeId = a.assigned_user_id || a.staff_id;
       const statusLower = String(a.status || '').toLowerCase();
+      const isLocked = Boolean(a.is_locked);
       return (
         assigneeId === profile.id &&
+        !isLocked &&
         (statusLower === 'pending' || statusLower === 'assigned')
       );
     });
   }, [isToday, isShopClosedToday, profile?.id, audits]);
 
+  // Blind count rule: Parts Inventory page-o jate ei part-gulo lock dekhte pare
+  const lockedPartIdsForMe = useMemo(() => {
+    if (!profile?.id) return [];
+    const ids = new Set();
+    for (const a of audits) {
+      const assigneeId = a.assigned_user_id || a.staff_id;
+      const statusLower = String(a.status || '').toLowerCase();
+      if (
+        assigneeId === profile.id &&
+        !a.is_locked &&
+        (statusLower === 'pending' || statusLower === 'assigned') &&
+        a.part_id
+      ) {
+        ids.add(a.part_id);
+      }
+    }
+    for (const item of checkoutItems) {
+      if (item.part_id) ids.add(item.part_id);
+    }
+    return Array.from(ids);
+  }, [audits, checkoutItems, profile?.id]);
+
+  useEffect(() => {
+    window.__CK_BLIND_AUDIT_LOCKED_PARTS__ = lockedPartIdsForMe;
+    return () => {
+      window.__CK_BLIND_AUDIT_LOCKED_PARTS__ = [];
+    };
+  }, [lockedPartIdsForMe]);
+
   useEffect(() => {
     if (typeof onAuditLockChange === 'function') {
-      onAuditLockChange(hasPendingAudit);
+      onAuditLockChange(hasPendingAudit || checkoutModalOpen);
     }
     return () => {
       if (typeof onAuditLockChange === 'function') {
         onAuditLockChange(false);
       }
     };
-  }, [hasPendingAudit, onAuditLockChange]);
+  }, [hasPendingAudit, checkoutModalOpen, onAuditLockChange]);
 
   const fetchShiftForDate = useCallback(async (dateVal) => {
     const { data: dateRows, error: dateErr } = await supabase
@@ -119,6 +250,37 @@ export default function BlindAudit({ onAuditLockChange }) {
     if (dateErr) throw dateErr;
     return dateRows?.[0] || null;
   }, []);
+
+  const loadAttendance = useCallback(async () => {
+    if (!profile?.id) return;
+    try {
+      const { data: todayRows, error: attErr } = await supabase
+        .from('staff_attendance')
+        .select('*')
+        .eq('attendance_date', todayIso);
+
+      if (attErr) {
+        // Fallback to localStorage if table doesn't exist yet
+        const localKey = `ck_attendance_${todayIso}`;
+        const localMap = JSON.parse(localStorage.getItem(localKey) || '{}');
+        const rows = Object.values(localMap);
+        setAttendanceList(rows);
+        setMyAttendance(localMap[profile.id] || null);
+        return;
+      }
+
+      const rows = todayRows || [];
+      setAttendanceList(rows);
+      const mine = rows.find((r) => r.staff_id === profile.id) || null;
+      setMyAttendance(mine);
+    } catch {
+      const localKey = `ck_attendance_${todayIso}`;
+      const localMap = JSON.parse(localStorage.getItem(localKey) || '{}');
+      const rows = Object.values(localMap);
+      setAttendanceList(rows);
+      setMyAttendance(localMap[profile.id] || null);
+    }
+  }, [profile?.id, todayIso]);
 
   const loadAudits = useCallback(async () => {
     if (!profile?.id) return;
@@ -135,6 +297,16 @@ export default function BlindAudit({ onAuditLockChange }) {
           .select('id, full_name, email, role');
         setStaffProfiles(profs || []);
       }
+
+      // History for "আমার রেকর্ড" (strictly own records, read-only)
+      let histQuery = supabase
+        .from('blind_audits')
+        .select('*')
+        .or(`assigned_user_id.eq.${profile.id},staff_id.eq.${profile.id}`)
+        .order('shift_date', { ascending: false })
+        .limit(100);
+      const { data: histRows } = await histQuery;
+      setHistoryAudits(histRows || []);
 
       if (!targetShift) {
         setAudits([]);
@@ -172,7 +344,8 @@ export default function BlindAudit({ onAuditLockChange }) {
 
   useEffect(() => {
     loadAudits();
-  }, [loadAudits]);
+    loadAttendance();
+  }, [loadAudits, loadAttendance]);
 
   const profileNameMap = useMemo(() => {
     const map = new Map();
@@ -181,6 +354,14 @@ export default function BlindAudit({ onAuditLockChange }) {
     }
     return map;
   }, [staffProfiles]);
+
+  const attendanceByStaffMap = useMemo(() => {
+    const map = new Map();
+    for (const r of attendanceList) {
+      map.set(r.staff_id, r);
+    }
+    return map;
+  }, [attendanceList]);
 
   const myAudits = useMemo(() => {
     if (!profile?.id) return [];
@@ -192,11 +373,347 @@ export default function BlindAudit({ onAuditLockChange }) {
   const visibleAudits = useMemo(() => {
     if (!isPrivileged) return myAudits;
     if (viewMode === 'MY') return myAudits;
+    if (viewMode === 'HISTORY') return historyAudits;
     if (selectedStaffFilter === 'ALL') return audits;
     return audits.filter(
       (a) => (a.assigned_user_id || a.staff_id) === selectedStaffFilter
     );
-  }, [isPrivileged, viewMode, myAudits, audits, selectedStaffFilter]);
+  }, [isPrivileged, viewMode, myAudits, historyAudits, audits, selectedStaffFilter]);
+
+  // Owner PIN verification
+  const handleOpenAuditSettings = () => {
+    if (!isPrivileged) {
+      setError('শুধুমাত্র Owner এই সেটিংস খুলতে পারবেন।');
+      return;
+    }
+    setPinInput('');
+    setPinError('');
+    setPinModalOpen(true);
+  };
+
+  const handleVerifyPin = (e) => {
+    e.preventDefault();
+    const expected = getExpectedOwnerPin();
+    if (String(pinInput).trim() !== expected) {
+      setPinError('ভুল Owner পাসওয়ার্ড/PIN! সেটিংস খোলা যাবে না।');
+      return;
+    }
+    setSettingsUnlocked(true);
+    setPinModalOpen(false);
+    setPinError('');
+    setDraftCount(auditSettings.auditItemCount);
+    setDraftMinPrice(auditSettings.minPriceForAudit);
+    setSettingsPanelOpen(true);
+  };
+
+  const handleSaveAuditSettings = async () => {
+    if (!isPrivileged || !settingsUnlocked) {
+      setError('সঠিক পাসওয়ার্ড ছাড়া সেটিংস সেভ করা যাবে না।');
+      return;
+    }
+    const clampedCount = Math.min(10, Math.max(0, Number(draftCount) || 0));
+    const safeMinPrice = Math.max(0, Number(draftMinPrice) || 0);
+
+    const nextSettings = {
+      auditItemCount: clampedCount,
+      minPriceForAudit: safeMinPrice,
+    };
+
+    setAuditSettings(nextSettings);
+    localStorage.setItem(
+      AUDIT_SETTINGS_STORAGE_KEY,
+      JSON.stringify(nextSettings)
+    );
+
+    try {
+      await supabase.from('audit_settings').upsert(
+        {
+          id: 1,
+          audit_item_count: clampedCount,
+          min_price_for_audit: safeMinPrice,
+          updated_by: profile?.id || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+    } catch {
+      // LocalStorage is already saved as fallback
+    }
+
+    await recordActivityLog({
+      userId: profile?.id,
+      userName: profile?.full_name,
+      userRole: profile?.role,
+      actionType: 'AUDIT_SETTINGS_UPDATE',
+      entityType: 'audit_settings',
+      entityId: '1',
+      description: `Count=${clampedCount}, MinPrice=₹${safeMinPrice}`,
+      metadata: nextSettings,
+    });
+
+    setSettingsPanelOpen(false);
+    setMessage(
+      `অডিট সেটিংস সেভ হয়েছে: প্রতিদিন ${clampedCount}টি পার্টস, সর্বনিম্ন দাম ₹${safeMinPrice}।`
+    );
+  };
+
+  const persistAttendanceRecord = async (record) => {
+    const localKey = `ck_attendance_${todayIso}`;
+    const localMap = JSON.parse(localStorage.getItem(localKey) || '{}');
+    localMap[profile.id] = record;
+    localStorage.setItem(localKey, JSON.stringify(localMap));
+
+    const { error: dbErr } = await supabase
+      .from('staff_attendance')
+      .upsert(record, { onConflict: 'staff_id,attendance_date' });
+    if (dbErr && !/relation|does not exist/i.test(dbErr.message || '')) {
+      throw dbErr;
+    }
+  };
+
+  const handleCheckIn = async () => {
+    if (!profile?.id) return;
+    if (isMyAttendanceLocked) {
+      setError('আজকের ডিউটি ও অডিট স্থায়ীভাবে লক হয়ে গেছে।');
+      return;
+    }
+    if (hasCheckedInToday) {
+      setMessage('আজকের Check-In ইতিমধ্যেই সম্পন্ন হয়েছে।');
+      return;
+    }
+
+    setAttendanceLoading(true);
+    setError('');
+    setMessage('');
+    try {
+      const nowIso = new Date().toISOString();
+      const record = {
+        staff_id: profile.id,
+        staff_name: profile?.full_name || profile?.email || 'Staff',
+        attendance_date: todayIso,
+        check_in_at: nowIso,
+        check_out_at: myAttendance?.check_out_at || null,
+        is_locked: false,
+      };
+      await persistAttendanceRecord(record);
+      setMyAttendance(record);
+      await loadAttendance();
+
+      await recordActivityLog({
+        userId: profile?.id,
+        userName: profile?.full_name,
+        userRole: profile?.role,
+        actionType: 'ATTENDANCE_CHECK_IN',
+        entityType: 'staff_attendance',
+        entityId: `${profile.id}_${todayIso}`,
+        description: `Check-In at ${formatTimeLocal(nowIso)}`,
+      });
+
+      setMessage('কাজে যোগ দেওয়া (Check-In) সফলভাবে সেভ হয়েছে।');
+    } catch (err) {
+      setError(err?.message || 'Check-In সেভ করা যায়নি।');
+    } finally {
+      setAttendanceLoading(false);
+    }
+  };
+
+  const buildBlindAuditPoolForStaff = async (activeShift) => {
+    const count = auditSettings.auditItemCount;
+    const minPrice = auditSettings.minPriceForAudit;
+    if (!count || count <= 0) return [];
+
+    // Existing pending/assigned audits for this user today
+    if (activeShift?.id) {
+      const { data: existing } = await supabase
+        .from('blind_audits')
+        .select('*')
+        .eq('shift_id', activeShift.id)
+        .or(`assigned_user_id.eq.${profile.id},staff_id.eq.${profile.id}`);
+      if (existing && existing.length > 0) {
+        return existing;
+      }
+    }
+
+    const [{ data: partsRows }, { data: recentItems }, { data: pastMismatches }] =
+      await Promise.all([
+        supabase
+          .from('parts')
+          .select(
+            'id, name, part_name, part_number, sku, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price, price, last_audited_at'
+          ),
+        supabase.from('bill_items').select('part_id, qty').limit(1000),
+        supabase
+          .from('blind_audits')
+          .select('part_id')
+          .eq('status', 'mismatch_alert')
+          .limit(300),
+      ]);
+
+    const mismatchSet = new Set((pastMismatches || []).map((x) => x.part_id));
+    const picked = pickRiskWeightedParts(
+      partsRows || [],
+      recentItems || [],
+      mismatchSet,
+      count,
+      minPrice
+    );
+
+    const rowsToInsert = picked.map((part) => {
+      const expected = Number(part.stock_qty ?? part.current_stock ?? 0);
+      return {
+        shift_id: activeShift?.id || null,
+        shift_date: todayIso,
+        assigned_user_id: profile.id,
+        staff_id: profile.id,
+        part_id: part.id,
+        part_name: part.part_name || part.name || 'Part',
+        part_number: part.part_number || part.sku || 'N/A',
+        rack_location: part.rack_location || 'Main Rack',
+        expected_stock: expected,
+        system_qty_snapshot: expected,
+        status: 'pending',
+        is_locked: false,
+      };
+    });
+
+    if (rowsToInsert.length === 0) return [];
+
+    const { data: inserted, error: insErr } = await supabase
+      .from('blind_audits')
+      .insert(rowsToInsert)
+      .select();
+
+    if (insErr) {
+      // Fallback in-memory items if DB insert fails
+      return rowsToInsert.map((r, idx) => ({
+        ...r,
+        id: `local_${todayIso}_${profile.id}_${idx}`,
+      }));
+    }
+
+    return inserted || [];
+  };
+
+  const handleStartCheckOutBlindAudit = async () => {
+    if (!profile?.id) return;
+    if (isMyAttendanceLocked) {
+      setError('আজকের ডিউটি ও অডিট স্থায়ীভাবে লক হয়ে গেছে।');
+      return;
+    }
+
+    setAttendanceLoading(true);
+    setError('');
+    setMessage('');
+
+    try {
+      const targetShift = shift || (await fetchShiftForDate(todayIso));
+      const count = auditSettings.auditItemCount;
+
+      if (count <= 0) {
+        await finalizeCheckOutAndLock([], {});
+        return;
+      }
+
+      const items = await buildBlindAuditPoolForStaff(targetShift);
+      if (items.length === 0) {
+        await finalizeCheckOutAndLock([], {});
+        return;
+      }
+
+      const initialCounts = {};
+      for (const item of items) {
+        if (item.counted_qty !== undefined && item.counted_qty !== null) {
+          initialCounts[item.id] = String(item.counted_qty);
+        }
+      }
+      setCheckoutItems(items);
+      setCheckoutCounts(initialCounts);
+      setCheckoutModalOpen(true);
+    } catch (err) {
+      setError(err?.message || 'ব্লাইন্ড অডিট শুরু করা যায়নি।');
+    } finally {
+      setAttendanceLoading(false);
+    }
+  };
+
+  const allCheckoutFilled = useMemo(() => {
+    if (checkoutItems.length === 0) return true;
+    return checkoutItems.every((item) => {
+      const val = checkoutCounts[item.id];
+      if (val === undefined || val === '') return false;
+      const num = Number(val);
+      return Number.isFinite(num) && num >= 0;
+    });
+  }, [checkoutItems, checkoutCounts]);
+
+  const finalizeCheckOutAndLock = async (items, countsMap) => {
+    const nowIso = new Date().toISOString();
+
+    for (const item of items) {
+      const counted = Number(countsMap[item.id]);
+      const expected = Number(item.expected_stock ?? item.system_qty_snapshot ?? 0);
+      const discrepancy = counted - expected;
+      const status = discrepancy === 0 ? 'matched' : 'mismatch_alert';
+
+      if (!String(item.id).startsWith('local_')) {
+        await supabase
+          .from('blind_audits')
+          .update({
+            counted_qty: counted,
+            counted_stock: counted,
+            discrepancy,
+            counted_by: profile.id,
+            status,
+            is_locked: true,
+            audited_by: profile.id,
+            audited_by_name: profile?.full_name || profile?.email || 'Staff',
+            completed_at: nowIso,
+          })
+          .eq('id', item.id);
+      }
+
+      await recordActivityLog({
+        userId: profile?.id,
+        userName: profile?.full_name,
+        userRole: profile?.role,
+        actionType: 'BLIND_AUDIT_LOCKED',
+        entityType: 'blind_audits',
+        entityId: item.id,
+        description: `${item.part_name}: Counted ${counted} (${status})`,
+        metadata: { expected, counted, discrepancy, status, isLocked: true },
+      });
+    }
+
+    const record = {
+      staff_id: profile.id,
+      staff_name: profile?.full_name || profile?.email || 'Staff',
+      attendance_date: todayIso,
+      check_in_at: myAttendance?.check_in_at || nowIso,
+      check_out_at: nowIso,
+      is_locked: true,
+    };
+    await persistAttendanceRecord(record);
+    setMyAttendance(record);
+    setCheckoutModalOpen(false);
+    setCheckoutItems([]);
+    setCheckoutCounts({});
+    setMessage('✅ আজকের ডিউটি ও অডিট সম্পন্ন হয়েছে (স্থায়ীভাবে লক)।');
+    await loadAttendance();
+    await loadAudits();
+  };
+
+  const handleSubmitCheckoutAudit = async () => {
+    if (!allCheckoutFilled || checkoutSubmitting) return;
+    setCheckoutSubmitting(true);
+    setError('');
+    try {
+      await finalizeCheckOutAndLock(checkoutItems, checkoutCounts);
+    } catch (err) {
+      setError(err?.message || 'অডিট ও Check-Out জমা দেওয়া যায়নি।');
+    } finally {
+      setCheckoutSubmitting(false);
+    }
+  };
 
   const upsertTodayShift = useCallback(
     async (nextStatus, extraFields = {}) => {
@@ -210,10 +727,11 @@ export default function BlindAudit({ onAuditLockChange }) {
 
       const existing = existingRows?.[0] || null;
       if (existing?.id) {
-        // Datewise 1 bar-i khola o 1 bar bondho kora jabe
         const existingStatus = String(existing.status || '').toUpperCase();
         if (existingStatus === 'CLOSED') {
-          throw new Error('আজকের দোকান ইতিমধ্যেই বন্ধ করা হয়েছে। আর খোলা যাবে না।');
+          throw new Error(
+            'আজকের দোকান ইতিমধ্যেই বন্ধ করা হয়েছে। আর খোলা যাবে না।'
+          );
         }
         const { data: updated, error: updErr } = await supabase
           .from('shop_shifts')
@@ -252,7 +770,9 @@ export default function BlindAudit({ onAuditLockChange }) {
       return;
     }
     if (isShopClosedToday) {
-      setError('আজকের দোকান ইতিমধ্যেই বন্ধ করা হয়েছে। একদিনে একবারই খোলা ও বন্ধ করা যাবে।');
+      setError(
+        'আজকের দোকান ইতিমধ্যেই বন্ধ করা হয়েছে। একদিনে একবারই খোলা ও বন্ধ করা যাবে।'
+      );
       return;
     }
     if (isShopOpen) {
@@ -290,7 +810,6 @@ export default function BlindAudit({ onAuditLockChange }) {
   async function generateEveningAuditsForShift(activeShift) {
     if (!activeShift?.id) return 0;
 
-    // Age theke ei shift-er audit toiri thakle abar duplicate toiri korbe na
     const { data: existingAudits } = await supabase
       .from('blind_audits')
       .select('id')
@@ -299,6 +818,9 @@ export default function BlindAudit({ onAuditLockChange }) {
     if ((existingAudits || []).length > 0) {
       return existingAudits.length;
     }
+
+    const perStaffCount = auditSettings.auditItemCount;
+    if (perStaffCount <= 0) return 0;
 
     const [
       { data: allProfiles },
@@ -310,7 +832,7 @@ export default function BlindAudit({ onAuditLockChange }) {
       supabase
         .from('parts')
         .select(
-          'id, name, part_name, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price'
+          'id, name, part_name, part_number, sku, rack_location, stock_qty, current_stock, cost_price, purchase_price, retail_price, price, last_audited_at'
         ),
       supabase.from('bill_items').select('part_id, qty').limit(1000),
       supabase
@@ -320,7 +842,6 @@ export default function BlindAudit({ onAuditLockChange }) {
         .limit(300),
     ]);
 
-    // Shudhu staff (non-owner/super_admin) + je close korche (profile.id) jodi se list-e na thake
     const staffOnly = (allProfiles || []).filter((p) => {
       const r = String(p.role || '').toLowerCase();
       return r !== 'owner' && r !== 'super_admin' && r !== 'admin';
@@ -340,13 +861,13 @@ export default function BlindAudit({ onAuditLockChange }) {
     const rowsToInsert = [];
 
     for (const user of assignees) {
-      // Protyek ke alada alada parts dewa hobe (non-overlapping)
       const pool = (partsRows || []).filter((p) => !usedPartIds.has(p.id));
       const picked = pickRiskWeightedParts(
-        pool.length >= 10 ? pool : partsRows || [],
+        pool.length >= perStaffCount ? pool : partsRows || [],
         recentItems || [],
         mismatchSet,
-        10
+        perStaffCount,
+        auditSettings.minPriceForAudit
       );
 
       for (const part of picked) {
@@ -359,10 +880,12 @@ export default function BlindAudit({ onAuditLockChange }) {
           staff_id: user.id,
           part_id: part.id,
           part_name: part.part_name || part.name || 'Part',
+          part_number: part.part_number || part.sku || 'N/A',
           rack_location: part.rack_location || 'Main Rack',
           expected_stock: expected,
           system_qty_snapshot: expected,
           status: 'pending',
+          is_locked: false,
         });
       }
     }
@@ -429,9 +952,15 @@ export default function BlindAudit({ onAuditLockChange }) {
       return;
     }
 
+    if (audit.is_locked && !isPrivileged) {
+      setError(
+        'এই রেকর্ডটি স্থায়ীভাবে লক করা হয়েছে। শুধুমাত্র Owner এডিট করতে পারবেন।'
+      );
+      return;
+    }
+
     const assigneeId = audit.assigned_user_id || audit.staff_id;
-    // STRICT CHECK: Jar parts sei chara onno keu (Owner holeo) submit korte parbe na
-    if (assigneeId !== profile?.id) {
+    if (assigneeId !== profile?.id && !isPrivileged) {
       setError('এই আইটেমটি আপনার জন্য নয়। যার নামে দেওয়া হয়েছে, তিনিই জমা দেবেন।');
       return;
     }
@@ -464,8 +993,10 @@ export default function BlindAudit({ onAuditLockChange }) {
         .update({
           counted_qty: counted,
           counted_stock: counted,
+          discrepancy,
           counted_by: profile?.id,
           status,
+          is_locked: true,
           audited_by: profile?.id,
           audited_by_name: profile?.full_name || profile?.email || 'User',
           completed_at: new Date().toISOString(),
@@ -482,10 +1013,10 @@ export default function BlindAudit({ onAuditLockChange }) {
         entityType: 'blind_audits',
         entityId: audit.id,
         description: `${audit.part_name}: Counted ${counted} (${status})`,
-        metadata: { expected, counted, discrepancy, status },
+        metadata: { expected, counted, discrepancy, status, isLocked: true },
       });
 
-      setMessage(`"${audit.part_name}"-এর গণনা সেভ হয়েছে। ধন্যবাদ!`);
+      setMessage(`"${audit.part_name}"-এর গণনা সেভ ও স্থায়ীভাবে লক হয়েছে।`);
       await loadAudits();
     } catch (err) {
       setError(err?.message || 'গণনা সেভ করা যায়নি।');
@@ -496,6 +1027,258 @@ export default function BlindAudit({ onAuditLockChange }) {
 
   return (
     <div className="space-y-4 pb-6">
+      {/* Top Attendance Bar (Check-In / Check-Out / Completed Badge) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+        <div>
+          <p className="text-xs font-semibold text-slate-500">
+            আজকের উপস্থিতি ({todayIso})
+          </p>
+          <p className="text-sm font-bold text-slate-900">
+            {profile?.full_name || profile?.email || 'কর্মচারী'}
+            {myAttendance?.check_in_at && (
+              <span className="ml-2 text-xs font-medium text-slate-600">
+                • In: {formatTimeLocal(myAttendance.check_in_at)}
+                {myAttendance.check_out_at
+                  ? ` • Out: ${formatTimeLocal(myAttendance.check_out_at)}`
+                  : ''}
+              </span>
+            )}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isMyAttendanceLocked ? (
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-100 px-3.5 py-2 text-xs font-bold text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+              ✅ আজকের ডিউটি ও অডিট সম্পন্ন হয়েছে
+            </span>
+          ) : !hasCheckedInToday ? (
+            <button
+              type="button"
+              disabled={attendanceLoading}
+              onClick={handleCheckIn}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <LogIn className="h-4 w-4" />
+              কাজে যোগ দিন (Check-In)
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={attendanceLoading || hasCheckedOutToday}
+              onClick={handleStartCheckOutBlindAudit}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              <LogOut className="h-4 w-4" />
+              ছুটি / দিন শেষ (Check-Out)
+            </button>
+          )}
+
+          {isPrivileged && (
+            <button
+              type="button"
+              onClick={handleOpenAuditSettings}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
+            >
+              <Settings className="h-4 w-4 text-blue-600" />
+              অডিট সেটিংস (Audit Settings)
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Owner PIN Modal */}
+      {pinModalOpen && isPrivileged && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleVerifyPin}
+            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-blue-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Owner পাসওয়ার্ড / PIN দিন
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <input
+                type="password"
+                autoFocus
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Owner PIN / Password"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+              />
+              {pinError && (
+                <p className="text-xs font-semibold text-rose-700">
+                  {pinError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPinModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+                >
+                  খুলুন
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Owner Audit Settings Panel (only after PIN verification) */}
+      {isPrivileged && settingsUnlocked && settingsPanelOpen && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">
+              অডিট সেটিংস (Audit Settings)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setSettingsPanelOpen(false)}
+              className="rounded-lg p-1 text-slate-500 hover:bg-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-bold text-slate-700">
+                প্রতিদিন কয়টি পার্টস গুনতে হবে (0–10)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="10"
+                value={draftCount}
+                onChange={(e) =>
+                  setDraftCount(
+                    Math.min(10, Math.max(0, Number(e.target.value) || 0))
+                  )
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700">
+                সর্বনিম্ন পার্টস দাম (Min Price for Audit ₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={draftMinPrice}
+                onChange={(e) =>
+                  setDraftMinPrice(Math.max(0, Number(e.target.value) || 0))
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleSaveAuditSettings}
+              className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+            >
+              সেটিংস সেভ করুন
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Blind Audit Check-Out Modal */}
+      {checkoutModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3">
+          <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  দিনশেষে ব্লাইন্ড স্টক অডিট
+                </h3>
+                <p className="text-xs text-slate-500">
+                  সিস্টেম স্টক লুকানো আছে। তাক থেকে গুনে প্রতিটি বক্সে আসল সংখ্যা
+                  বস দিন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+              {checkoutItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-900">
+                      {item.part_name}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      Part No: {item.part_number || 'N/A'} • Rack:{' '}
+                      {item.rack_location || 'Main Rack'}
+                    </p>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="সংখ্যা"
+                    value={checkoutCounts[item.id] ?? ''}
+                    onChange={(e) =>
+                      setCheckoutCounts((prev) => ({
+                        ...prev,
+                        [item.id]: e.target.value,
+                      }))
+                    }
+                    className="w-24 rounded-lg border border-slate-300 bg-white px-3 py-2 text-right text-sm font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-200 bg-white px-4 py-3">
+              <span className="text-xs text-slate-500">
+                মোট আইটেম: <strong>{checkoutItems.length}</strong>
+              </span>
+              <button
+                type="button"
+                disabled={!allCheckoutFilled || checkoutSubmitting}
+                onClick={handleSubmitCheckoutAudit}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                {checkoutSubmitting ? 'জমা হচ্ছে...' : 'সাবমিট ও ছুটি নিন'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header & Shift Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-5 w-5 text-blue-600" />
@@ -552,19 +1335,30 @@ export default function BlindAudit({ onAuditLockChange }) {
 
           <input
             type="date"
+            min={isPrivileged ? undefined : todayIso}
+            max={isPrivileged ? undefined : todayIso}
             value={selectedDate}
             onChange={(e) => {
               setError('');
               setMessage('');
               setConfirmCloseOpen(false);
-              if (e.target.value) setSelectedDate(e.target.value);
+              if (!e.target.value) return;
+              if (!isPrivileged && e.target.value !== todayIso) {
+                setError('স্টাফ শুধুমাত্র আজকের তারিখের ডেটা দেখতে ও এন্ট্রি করতে পারবেন।');
+                setSelectedDate(todayIso);
+                return;
+              }
+              setSelectedDate(e.target.value);
             }}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
           />
 
           <button
             type="button"
-            onClick={loadAudits}
+            onClick={() => {
+              loadAudits();
+              loadAttendance();
+            }}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
           >
             <RefreshCw className="h-3.5 w-3.5" /> রিফ্রেশ
@@ -624,22 +1418,36 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {/* Owner / Super Admin Toggle: Nijer Audit vs Sobar Report */}
-      {isPrivileged && audits.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('MY')}
-              className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 font-bold ${
-                viewMode === 'MY'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              <UserCheck className="h-3.5 w-3.5" />
-              আমার অডিট ({myAudits.length})
-            </button>
+      {/* Navigation Tabs: Staff gets "আমার রেকর্ড" (read-only), Owner gets MY / ALL / HISTORY */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+          <button
+            type="button"
+            onClick={() => setViewMode('MY')}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 font-bold ${
+              viewMode === 'MY'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            {isPrivileged ? `আমার অডিট (${myAudits.length})` : 'আজকের অডিট'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewMode('HISTORY')}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 font-bold ${
+              viewMode === 'HISTORY'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            আমার রেকর্ড ({historyAudits.length})
+          </button>
+
+          {isPrivileged && (
             <button
               type="button"
               onClick={() => setViewMode('ALL')}
@@ -650,26 +1458,26 @@ export default function BlindAudit({ onAuditLockChange }) {
               }`}
             >
               <Users className="h-3.5 w-3.5" />
-              সবার রিপোর্ট ({audits.length})
+              মাস্টার Audit রিপোর্ট ({audits.length})
             </button>
-          </div>
-
-          {viewMode === 'ALL' && (
-            <select
-              value={selectedStaffFilter}
-              onChange={(e) => setSelectedStaffFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800"
-            >
-              <option value="ALL">সব স্টাফ ({audits.length})</option>
-              {staffProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.full_name || p.email || p.id}
-                </option>
-              ))}
-            </select>
           )}
         </div>
-      )}
+
+        {isPrivileged && viewMode === 'ALL' && (
+          <select
+            value={selectedStaffFilter}
+            onChange={(e) => setSelectedStaffFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800"
+          >
+            <option value="ALL">সব স্টাফ ({audits.length})</option>
+            {staffProfiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.full_name || p.email || p.id}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
 
       {message && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
@@ -682,18 +1490,116 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
+      {/* Owner Master Attendance Summary in ALL mode */}
+      {isPrivileged && viewMode === 'ALL' && attendanceList.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+            আজকের উপস্থিতি সারসংক্ষেপ
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-1.5 pr-3">কর্মচারী</th>
+                  <th className="py-1.5 pr-3">Check-In</th>
+                  <th className="py-1.5 pr-3">Check-Out</th>
+                  <th className="py-1.5">স্ট্যাটাস</th>
+                </tr>
+              </thead>
+              <tbody>
+                {attendanceList.map((att) => (
+                  <tr key={att.staff_id} className="border-b border-slate-100">
+                    <td className="py-1.5 pr-3 font-semibold text-slate-900">
+                      {att.staff_name ||
+                        profileNameMap.get(att.staff_id) ||
+                        att.staff_id}
+                    </td>
+                    <td className="py-1.5 pr-3 text-slate-700">
+                      {formatTimeLocal(att.check_in_at)}
+                    </td>
+                    <td className="py-1.5 pr-3 text-slate-700">
+                      {formatTimeLocal(att.check_out_at)}
+                    </td>
+                    <td className="py-1.5">
+                      {att.is_locked ? (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
+                          লকড / সম্পন্ন
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                          চলমান
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <p className="py-6 text-center text-sm text-slate-500">
           তালিকা লোড হচ্ছে...
         </p>
-      ) : isToday && isShopOpen ? (
+      ) : viewMode === 'HISTORY' ? (
+        historyAudits.length === 0 ? (
+          <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+            আপনার বিগত কোনো অডিট রেকর্ড পাওয়া যায়নি।
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-3 py-2">তারিখ</th>
+                  <th className="px-3 py-2">পার্টস</th>
+                  <th className="px-3 py-2">Check-In / Out</th>
+                  <th className="px-3 py-2">সাবমিট সংখ্যা</th>
+                  <th className="px-3 py-2">লক</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyAudits.map((row) => {
+                  const att = attendanceByStaffMap.get(
+                    row.assigned_user_id || row.staff_id
+                  );
+                  return (
+                    <tr key={row.id} className="border-b border-slate-100">
+                      <td className="px-3 py-2 font-semibold text-slate-900">
+                        {row.shift_date || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-slate-800">
+                        {row.part_name}
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">
+                        {formatTimeLocal(att?.check_in_at)} /{' '}
+                        {formatTimeLocal(att?.check_out_at)}
+                      </td>
+                      <td className="px-3 py-2 font-bold text-slate-900">
+                        {row.counted_qty ?? row.counted_stock ?? '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                          <Lock className="h-3 w-3" /> Read-only
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : isToday && isShopOpen && viewMode !== 'ALL' ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           দোকান খোলা আছে। দিনশেষে{' '}
           <span className="font-bold text-slate-900">দোকান বন্ধ করুন</span>{' '}
           চাপলে প্রত্যেকের জন্য আলাদা স্টক গণনার তালিকা তৈরি হবে। (POS Billing ও
           Parts আগের মতোই চালু আছে।)
         </div>
-      ) : isToday && !shift?.id ? (
+      ) : isToday && !shift?.id && viewMode !== 'ALL' ? (
         <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
           আজকের শিফট এখনো শুরু হয়নি। শুরু করতে উপরে{' '}
           <span className="font-bold text-slate-900">দোকান খুলুন</span> চাপুন।
@@ -701,7 +1607,7 @@ export default function BlindAudit({ onAuditLockChange }) {
       ) : visibleAudits.length === 0 ? (
         <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
           {viewMode === 'MY' && isPrivileged
-            ? 'আপনার নিজের জন্য কোনো আইটেম বাকি নেই। সবার রিপোর্ট দেখতে "সবার রিপোর্ট" বাটনে ক্লিক করুন।'
+            ? 'আপনার নিজের জন্য কোনো আইটেম বাকি নেই। সবার রিপোর্ট দেখতে "মাস্টার Audit রিপোর্ট" বাটনে ক্লিক করুন।'
             : `${selectedDate} তারিখের জন্য কোনো অডিট রেকর্ড পাওয়া যায়নি।`}
         </p>
       ) : (
@@ -725,11 +1631,21 @@ export default function BlindAudit({ onAuditLockChange }) {
             );
             const computedDiscrepancy =
               audit.discrepancy ?? countedVal - expectedVal;
+            const isRowLocked = Boolean(audit.is_locked);
+            const canEditRow =
+              isToday &&
+              isPending &&
+              ((isMine && !isRowLocked) || isPrivileged);
+            const att = attendanceByStaffMap.get(assigneeId);
 
             return (
               <div
                 key={audit.id}
-                className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm simple-card"
+                className={`rounded-xl border p-4 shadow-sm simple-card ${
+                  isPrivileged && !isPending && computedDiscrepancy !== 0
+                    ? 'border-rose-300 bg-rose-50/40'
+                    : 'border-slate-200 bg-white'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -737,23 +1653,32 @@ export default function BlindAudit({ onAuditLockChange }) {
                       {audit.part_name}
                     </p>
                     <p className="text-xs text-slate-600">
-                      Rack: {audit.rack_location || 'N/A'}
+                      Part No: {audit.part_number || 'N/A'} • Rack:{' '}
+                      {audit.rack_location || 'N/A'}
                       {isPrivileged && viewMode === 'ALL'
                         ? ` • দায়িত্বে: ${assigneeName}`
                         : ''}
                     </p>
+                    {isPrivileged && viewMode === 'ALL' && att && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Check-In: {formatTimeLocal(att.check_in_at)} |
+                        Check-Out: {formatTimeLocal(att.check_out_at)}
+                      </p>
+                    )}
                   </div>
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       isPending
                         ? 'bg-amber-100 text-amber-800'
+                        : isMismatch
+                        ? 'bg-rose-100 text-rose-800'
                         : 'bg-emerald-100 text-emerald-800'
                     }`}
                   >
                     {isPending
                       ? 'গণনা বাকি'
                       : isMismatch
-                      ? 'যাচাই বাকি'
+                      ? 'গরমিল (Alert)'
                       : 'সম্পন্ন'}
                   </span>
                 </div>
@@ -765,16 +1690,18 @@ export default function BlindAudit({ onAuditLockChange }) {
                     <span
                       className={
                         computedDiscrepancy !== 0
-                          ? 'text-amber-700'
+                          ? 'font-bold text-rose-700'
                           : 'text-emerald-700'
                       }
                     >
-                      {computedDiscrepancy}
+                      {computedDiscrepancy > 0
+                        ? `+${computedDiscrepancy}`
+                        : computedDiscrepancy}
                     </span>
                   </p>
                 )}
 
-                {isPending && isToday && isMine ? (
+                {canEditRow ? (
                   <div className="mt-3 flex gap-2">
                     <input
                       type="number"
@@ -803,6 +1730,7 @@ export default function BlindAudit({ onAuditLockChange }) {
                     <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                     <span>
                       জমা দিয়েছেন: {audit.audited_by_name || assigneeName}
+                      {isRowLocked ? ' • স্থায়ীভাবে লকড' : ''}
                     </span>
                   </div>
                 ) : (
