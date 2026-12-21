@@ -80,6 +80,11 @@ function inferRangeFromQuestion(question, fallbackRange) {
   return fallbackRange;
 }
 
+function isCashMethod(method) {
+  const m = String(method || '').trim().toLowerCase();
+  return m === 'cash' || m === 'নগদ';
+}
+
 function cleanReplyText(raw) {
   if (!raw) return 'উত্তর পাওয়া যায়নি।';
   return String(raw).replace(/\*\*/g, '');
@@ -93,13 +98,16 @@ function ChartTooltip({ active, payload, label, chartMode }) {
     <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] shadow-sm">
       <p className="font-bold text-slate-900">{row.fullName || label}</p>
       <p className="text-blue-700">
-        {chartMode === 'parts' ? 'বিক্রি (Amount)' : 'পরিমাণ'}: ₹
+        {chartMode === 'parts' ? 'বিক্রি (Revenue)' : 'পরিমাণ'}: ₹
         {Number(row.amount || 0).toFixed(0)}
       </p>
       {chartMode === 'parts' && (
         <>
+          <p className="text-slate-700">
+            কেনা দাম (Unit Cost): ₹{Number(row.unitCost || 0).toFixed(0)}
+          </p>
           <p className="text-emerald-700">
-            লাভ (Profit): ₹{Number(row.profit || 0).toFixed(0)}
+            নিট লাভ (Net Profit): ₹{Number(row.profit || 0).toFixed(0)}
           </p>
           <p className="text-slate-600">
             বিক্রিত সংখ্যা: {Number(row.qtySold || 0)}
@@ -114,7 +122,7 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
   const fromIso = `${fromDate}T00:00:00`;
   const toIso = `${toDate}T23:59:59.999`;
 
-  const [ordersRes, waiversRes, demandRes] = await Promise.all([
+  const [ordersRes, waiversRes, demandRes, duePaymentsRes] = await Promise.all([
     supabase
       .from('stock_orders')
       .select('status, ordered_qty, received_qty, received_at, parts(name, part_name, stock_qty, current_stock)')
@@ -130,6 +138,11 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       .select('part_name, bike_model, request_count, last_requested_at')
       .order('request_count', { ascending: false })
       .limit(20),
+    supabase
+      .from('due_payments')
+      .select('amount, payment_method, created_at')
+      .gte('created_at', fromIso)
+      .lte('created_at', toIso),
   ]);
 
   const rows = ordersRes.data || [];
@@ -180,6 +193,15 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
     0
   );
 
+  const duePayments = duePaymentsRes.data || [];
+  const oldDueCashCollected = duePayments
+    .filter((p) => isCashMethod(p.payment_method || 'cash'))
+    .reduce((s, p) => s + Number(p.amount || 0), 0);
+  const oldDueTotalCollected = duePayments.reduce(
+    (s, p) => s + Number(p.amount || 0),
+    0
+  );
+
   const customerDemands = (demandRes.data || []).map((d) => ({
     part: d.part_name,
     model: d.bike_model || 'Universal',
@@ -191,6 +213,11 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       count: waivers.length,
       total_waived: Number(waivedTotal.toFixed(2)),
       note: 'Waived dues are NOT added to Cash or UPI.',
+    },
+    old_due_collections: {
+      count: duePayments.length,
+      total_collected: Number(oldDueTotalCollected.toFixed(2)),
+      cash_collected: Number(oldDueCashCollected.toFixed(2)),
     },
     to_order_wishlist: toOrderWishlist,
     pending_orders: pendingOrders,
@@ -216,7 +243,7 @@ export default function AiAssistant() {
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজকের বিক্রি ও লাভ কত?", "কত ডিউ মকুব হয়েছে?", "কোন মাল পেন্ডিং বা ডিমান্ডে আছে?"',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "হেলমেটের কেনা দাম কত?", "আজকের নিট লাভ কত?", বা "পুরো রিপোর্ট দাও"।',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -231,18 +258,6 @@ export default function AiAssistant() {
       const summary = await fetchCleanOpsSummary(fromDate, toDate);
       setOpsSummary(summary);
 
-      const { data: rpcData, error: rpcErr } = await supabase.rpc(
-        'get_manager_report',
-        { p_from: fromDate, p_to: toDate }
-      );
-
-      if (!rpcErr && rpcData) {
-        const normalized =
-          typeof rpcData === 'string' ? JSON.parse(rpcData) : rpcData;
-        setReport(normalized);
-        return { report: normalized, summary };
-      }
-
       const fromIso = `${fromDate}T00:00:00`;
       const toIso = `${toDate}T23:59:59.999`;
 
@@ -255,7 +270,7 @@ export default function AiAssistant() {
         supabase
           .from('bills')
           .select(
-            'id, bill_number, customer_name, payment_method, total_amount, paid_amount, due_amount, created_by, created_at'
+            'id, bill_number, customer_name, payment_method, total_amount, paid_amount, due_amount, discount_amount, created_by, created_at'
           )
           .gte('created_at', fromIso)
           .lte('created_at', toIso),
@@ -281,20 +296,33 @@ export default function AiAssistant() {
       if (auditsErr) throw auditsErr;
 
       const bills = rangeBills || [];
+      const billMap = new Map(bills.map((b) => [b.id, b]));
+
       const salesTotal = bills.reduce(
         (s, b) => s + Number(b.total_amount || 0),
+        0
+      );
+      const discountTotal = bills.reduce(
+        (s, b) => s + Number(b.discount_amount || 0),
         0
       );
       const paidTotal = bills.reduce(
         (s, b) => s + Number(b.paid_amount || 0),
         0
       );
-      const cashTotal = bills
-        .filter((b) => String(b.payment_method || '').toLowerCase() === 'cash')
+      const newBillCashTotal = bills
+        .filter((b) => isCashMethod(b.payment_method))
         .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
       const upiTotal = bills
         .filter((b) => String(b.payment_method || '').toLowerCase() === 'upi')
         .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+
+      const oldDueCashCollected = Number(
+        summary?.old_due_collections?.cash_collected || 0
+      );
+      const totalCashCollection = Number(
+        (newBillCashTotal + oldDueCashCollected).toFixed(2)
+      );
 
       const dueRows = allDueBills || [];
       const totalDue = dueRows.reduce(
@@ -324,40 +352,78 @@ export default function AiAssistant() {
         ])
       );
 
-      let knownCost = 0;
-      let knownRevenue = 0;
+      const catalogCostPrice = (partsRows || []).map((p) => ({
+        part_id: p.id,
+        part_name: p.part_name || p.name || `Part #${p.id}`,
+        unit_cost_price: Number(p.cost_price ?? p.purchase_price ?? 0),
+        stock: Number(p.current_stock ?? p.stock_qty ?? 0),
+      }));
+
+      let totalCost = 0;
+      let totalRevenue = 0;
       let missingCostCount = 0;
       const partSalesMap = new Map();
 
       for (const it of billItems) {
+        const bill = billMap.get(it.bill_id);
         const qty = Number(it.qty || 0);
-        const lineTotal = Number(
-          it.line_total ?? qty * Number(it.unit_price || 0)
-        );
+        const unitSelling = Number(it.unit_price || 0);
+        const lineRevenue = Number(it.line_total ?? qty * unitSelling);
         const pInfo = partMap.get(it.part_id);
-        const unitCost = pInfo?.cost ?? 0;
+        const unitCost = Number(pInfo?.cost ?? 0);
 
-        if (unitCost > 0) {
-          knownCost += unitCost * qty;
-          knownRevenue += lineTotal;
-        } else {
+        const billTotal = Number(bill?.total_amount || 0);
+        const billDiscount = Number(bill?.discount_amount || 0);
+        const allocatedDiscount =
+          billTotal > 0 ? (lineRevenue / billTotal) * billDiscount : 0;
+
+        totalCost += unitCost * qty;
+        totalRevenue += lineRevenue;
+        if (unitCost <= 0) {
           missingCostCount += 1;
         }
 
         const pName = it.part_name || pInfo?.name || `Part #${it.part_id}`;
         const prev = partSalesMap.get(pName) || {
+          part_id: it.part_id,
           part_name: pName,
-          revenue: 0,
+          unit_cost_price: unitCost,
+          unit_selling_price: unitSelling,
           qty_sold: 0,
-          profit: 0,
+          total_cost: 0,
+          total_revenue: 0,
+          discount_allocated: 0,
+          net_profit: 0,
         };
-        prev.revenue += lineTotal;
+
+        prev.unit_cost_price = unitCost || prev.unit_cost_price;
         prev.qty_sold += qty;
-        if (unitCost > 0) {
-          prev.profit += lineTotal - unitCost * qty;
-        }
+        prev.total_cost += unitCost * qty;
+        prev.total_revenue += lineRevenue;
+        prev.discount_allocated += allocatedDiscount;
         partSalesMap.set(pName, prev);
       }
+
+      const soldPartsDetail = Array.from(partSalesMap.values())
+        .map((p) => {
+          const netProfit = p.total_revenue - p.discount_allocated - p.total_cost;
+          return {
+            ...p,
+            unit_cost_price: Number(p.unit_cost_price.toFixed(2)),
+            unit_selling_price: Number(
+              (p.qty_sold > 0 ? p.total_revenue / p.qty_sold : p.unit_selling_price).toFixed(2)
+            ),
+            total_cost: Number(p.total_cost.toFixed(2)),
+            total_revenue: Number(p.total_revenue.toFixed(2)),
+            discount_allocated: Number(p.discount_allocated.toFixed(2)),
+            net_profit: Number(netProfit.toFixed(2)),
+          };
+        })
+        .sort((a, b) => b.total_revenue - a.total_revenue);
+
+      const netProfitAfterDiscount = Number(
+        (totalRevenue - discountTotal - totalCost).toFixed(2)
+      );
 
       const staffMap = new Map();
       for (const b of bills) {
@@ -372,18 +438,10 @@ export default function AiAssistant() {
         staffMap.set(key, prev);
       }
 
-      const topParts = Array.from(partSalesMap.values())
-        .map((p) => ({
-          ...p,
-          revenue: Number(p.revenue.toFixed(2)),
-          profit: Number(p.profit.toFixed(2)),
-        }))
-        .sort((a, b) => b.revenue - a.revenue)
-        .slice(0, 6);
-
       const lowStockParts = (partsRows || [])
         .map((p) => ({
           part_name: p.part_name || p.name || `Part #${p.id}`,
+          unit_cost_price: Number(p.cost_price ?? p.purchase_price ?? 0),
           stock: Number(p.current_stock ?? p.stock_qty ?? 0),
           min_stock: Number(p.min_stock_alert ?? p.min_stock ?? 0),
         }))
@@ -395,38 +453,59 @@ export default function AiAssistant() {
         String(a.status || '').toLowerCase().includes('mismatch')
       ).length;
 
-      const fallbackReport = {
+      const salesVsCashDiff = Number(
+        (salesTotal - totalCashCollection).toFixed(2)
+      );
+
+      const computedReport = {
         from_date: fromDate,
         to_date: toDate,
-        source: 'fallback_query',
+        source: 'sql_with_cost_and_discount',
         bills_count: bills.length,
         sales_total: Number(salesTotal.toFixed(2)),
+        discount_total: Number(discountTotal.toFixed(2)),
         paid_total: Number(paidTotal.toFixed(2)),
-        cash_total: Number(cashTotal.toFixed(2)),
+        new_bill_cash_total: Number(newBillCashTotal.toFixed(2)),
+        old_due_cash_collected: oldDueCashCollected,
+        total_cash_collection: totalCashCollection,
         upi_total: Number(upiTotal.toFixed(2)),
+        sales_vs_cash_comparison: {
+          new_bills_sales_total: Number(salesTotal.toFixed(2)),
+          total_cash_collection: totalCashCollection,
+          difference: salesVsCashDiff,
+          has_large_gap: Math.abs(salesVsCashDiff) >= 500,
+        },
         total_due: Number(totalDue.toFixed(2)),
         due_bills_count: dueRows.length,
-        known_cost_total: Number(knownCost.toFixed(2)),
-        known_revenue_total: Number(knownRevenue.toFixed(2)),
-        estimated_gross_profit: Number((knownRevenue - knownCost).toFixed(2)),
+        total_cost_price: Number(totalCost.toFixed(2)),
+        total_revenue: Number(totalRevenue.toFixed(2)),
+        net_profit_after_discount: netProfitAfterDiscount,
         missing_cost_items_count: missingCostCount,
+        sold_parts_detail: soldPartsDetail,
+        parts_cost_catalog: catalogCostPrice.slice(0, 80),
         audits_count: audits.length,
         mismatch_count: mismatchCount,
         low_stock_count: lowStockParts.length,
         low_stock_parts: lowStockParts,
-        top_parts: topParts,
+        top_parts: soldPartsDetail.slice(0, 6).map((p) => ({
+          part_name: p.part_name,
+          unit_cost_price: p.unit_cost_price,
+          revenue: p.total_revenue,
+          qty_sold: p.qty_sold,
+          profit: p.net_profit,
+        })),
         staff_performance: Array.from(staffMap.values()).sort(
           (a, b) => b.sales_total - a.sales_total
         ),
         payment_chart: [
-          { name: 'Cash', amount: Number(cashTotal.toFixed(2)) },
+          { name: 'Cash Collect', amount: totalCashCollection },
           { name: 'UPI', amount: Number(upiTotal.toFixed(2)) },
-          { name: 'Range Sales', amount: Number(salesTotal.toFixed(2)) },
+          { name: 'Sales (Bills)', amount: Number(salesTotal.toFixed(2)) },
         ],
       };
 
-      setReport(fallbackReport);
-      return { report: fallbackReport, summary };
+      setReport(computedReport);
+      return { report: computedReport, summary };
     } catch (err) {
       setError(err?.message || 'রিপোর্ট ডেটা আনা যায়নি।');
       return null;
@@ -455,6 +534,7 @@ export default function AiAssistant() {
         fullName: String(p.part_name || ''),
         amount: Number(p.revenue || 0),
         profit: Number(p.profit || 0),
+        unitCost: Number(p.unit_cost_price || 0),
         qtySold: Number(p.qty_sold || 0),
       }));
     }
@@ -472,7 +552,11 @@ export default function AiAssistant() {
       }));
     }
     return [
-      { name: 'Cash', fullName: 'Cash', amount: Number(report.cash_total || 0) },
+      {
+        name: 'Cash Collect',
+        fullName: 'Cash Collect',
+        amount: Number(report.total_cash_collection || 0),
+      },
       { name: 'UPI', fullName: 'UPI', amount: Number(report.upi_total || 0) },
       {
         name: 'Sales',
@@ -525,9 +609,14 @@ export default function AiAssistant() {
 
         finalPrompt = [
           'You are a strict SQL-grounded Business Manager for Chakraborty Bike Parts.',
-          'Answer in simple Bengali or Banglish using plain text (do NOT use ** markdown bold markers).',
-          'RULE: Use ONLY the numbers inside VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY below. Never invent or alter sales, profit, due, waivers, orders, or demands.',
-          'Waived dues are NOT cash/UPI collections; report them separately.',
+          'Answer ONLY in simple, natural Bengali script (plain text, NO ** markdown bold markers).',
+          'RESPONSE STYLE RULE: Give ONLY a concise, direct answer to the user question. Do NOT dump full shop reports unless the user explicitly asks for "পুরো রিপোর্ট দাও" or a full report.',
+          'DATA RULES:',
+          '1. Use ONLY numbers from VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY.',
+          '2. When asked about a part cost price, answer directly from sold_parts_detail / parts_cost_catalog (unit_cost_price).',
+          '3. Profit must ALWAYS be discount-adjusted net_profit_after_discount.',
+          '4. If sales_vs_cash_comparison.has_large_gap is true (or sales vs cash is asked), clearly separate new bill sales (sales_total) from cash collection (new_bill_cash_total + old_due_cash_collected).',
+          '5. Waived dues are NOT cash/UPI collections.',
           `APP_SECTIONS:\n${JSON.stringify(APP_SECTIONS_MAP)}`,
           `VERIFIED_SQL_REPORT:\n${JSON.stringify(verified?.report || {})}`,
           `CLEAN_OPS_SUMMARY:\n${JSON.stringify(verified?.summary || {})}`,
@@ -640,23 +729,23 @@ export default function AiAssistant() {
               <>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                    <p className="text-[11px] text-slate-500">বিক্রি (রেঞ্জ)</p>
+                    <p className="text-[11px] text-slate-500">বিক্রি (নতুন বিল)</p>
                     <p className="text-sm font-extrabold text-slate-900">
                       ₹{Number(report.sales_total || 0).toFixed(0)}
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                     <p className="text-[11px] text-slate-500">
-                      আনুমানিক গ্রস প্রফিট
+                      নিট লাভ (ছাড় বাদে)
                     </p>
                     <p className="text-sm font-extrabold text-emerald-700">
-                      ₹{Number(report.estimated_gross_profit || 0).toFixed(0)}
+                      ₹{Number(report.net_profit_after_discount || 0).toFixed(0)}
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                    <p className="text-[11px] text-slate-500">মোট ডিউ (লাইভ)</p>
-                    <p className="text-sm font-extrabold text-rose-600">
-                      ₹{Number(report.total_due || 0).toFixed(0)}
+                    <p className="text-[11px] text-slate-500">মোট ক্যাশ আদায়</p>
+                    <p className="text-sm font-extrabold text-blue-700">
+                      ₹{Number(report.total_cash_collection || 0).toFixed(0)}
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
@@ -716,7 +805,7 @@ export default function AiAssistant() {
                         {chartMode === 'parts' && (
                           <Bar
                             dataKey="profit"
-                            name="Profit"
+                            name="Net Profit"
                             fill="#10b981"
                             radius={[6, 6, 0, 0]}
                           />
@@ -784,7 +873,7 @@ export default function AiAssistant() {
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: আজকের বিক্রি কত? বা কত ডিউ মকুব হয়েছে?'
+              ? 'যেমন: হেলমেটের কেনা দাম কত? বা আজকের নিট লাভ কত?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
