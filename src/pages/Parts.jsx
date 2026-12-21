@@ -773,11 +773,12 @@ export default function Parts() {
     return map;
   }, [normalizedParts]);
 
-  const grandTotalCost = useMemo(
+  const grandTotalRemainingCost = useMemo(
     () =>
       pendingOrders.reduce((sum, orderItem) => {
         const unitCost = Number(liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0);
-        return sum + unitCost * Number(orderItem.orderedQty || 0);
+        const remainingCost = Math.round(unitCost * Number(orderItem.remainingQty || 0));
+        return sum + remainingCost;
       }, 0),
     [pendingOrders, liveCostByPartId]
   );
@@ -909,7 +910,7 @@ export default function Parts() {
               <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-950">
                 <PackageCheck className="h-4 w-4 text-amber-700" />
                 <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
-                <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">সব মিলিয়ে মোট: ₹{Math.round(grandTotalCost)}</span>
+                <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">সব মিলিয়ে বাকি দাম: ₹{Math.round(grandTotalRemainingCost)}</span>
               </div>
               <button type="button" onClick={() => setShowPendingSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4" /></button>
             </div>
@@ -918,11 +919,17 @@ export default function Parts() {
             ) : (
               pendingOrders.map((orderItem) => {
                 const unitCost = Number(liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0);
+                const remainingCost = Math.round(unitCost * Number(orderItem.remainingQty || 0));
+                const arrivingNowQty = Math.max(0, Number(receiveQtyMap[orderItem.orderId] ?? 0));
+                const arrivingNowCost = Math.round(unitCost * arrivingNowQty);
+                const afterArrivalRemainingCost = Math.max(0, remainingCost - arrivingNowCost);
                 return (
                   <div key={orderItem.orderId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5">
                     <div>
                       <p className="text-sm font-bold text-slate-900">{orderItem.name}</p>
-                      <p className="text-xs text-slate-600">মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> • <span className="font-bold text-amber-800">বাকি: {orderItem.remainingQty}</span> • মোট দাম: ₹{Math.round(unitCost * Number(orderItem.orderedQty || 0))}</p>
+                      <p className="text-xs text-slate-600">
+                        মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> • <span className="font-bold text-amber-800">বাকি: {orderItem.remainingQty}</span> • বাকি দাম: ₹{remainingCost} (এখন আসছে: {arrivingNowQty} পিস = ₹{arrivingNowCost} | এরপর বাকি থাকবে: ₹{afterArrivalRemainingCost})
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <input type="number" min="1" value={receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty} onChange={(e) => setReceiveQtyMap((prev) => ({ ...prev, [orderItem.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold" />
