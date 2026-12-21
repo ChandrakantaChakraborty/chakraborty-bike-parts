@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 
+const MIN_PRICE_WARNING =
+  "⚠️ এই মূল্যে বিক্রি করা সম্ভব নয়! অনুমোদিত সীমার চেয়ে বেশি ছাড় দেওয়া হচ্ছে। (কাস্টমার বাকি রাখলে নিচের 'বাকিতে বিক্রি' বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)";
+
 export default function PosBilling() {
   const [parts, setParts] = useState([]);
   const [loadingParts, setLoadingParts] = useState(true);
@@ -426,7 +429,7 @@ export default function PosBilling() {
     }
 
     if (isBelowMinPrice && !adminPinApproved) {
-      setError(`এই মূল্যে দেওয়া সম্ভব নয়! সর্বনিম্ন বিক্রয়মূল্য ₹${Math.round(totalMinAllowed)}।`);
+      setError(MIN_PRICE_WARNING);
       return;
     }
 
@@ -890,10 +893,7 @@ export default function PosBilling() {
 
         {isBelowMinPrice && !adminPinApproved && (
           <div className="mt-3 space-y-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800">
-            <p className="font-bold">
-              ⚠️ এই মূল্যে দেওয়া সম্ভব নয়! সর্বনিম্ন বিক্রয়মূল্য ₹{Math.round(totalMinAllowed)}।
-              (কাস্টমার বাকি রাখলে নিচের &apos;বাকিতে বিক্রি&apos; বক্সে টিক দিন অথবা অ্যাডমিন পিন ব্যবহার করুন)
-            </p>
+            <p className="font-bold">{MIN_PRICE_WARNING}</p>
             <button
               type="button"
               onClick={() => setShowPinModal(true)}
@@ -978,7 +978,7 @@ export default function PosBilling() {
       {showPinModal && (
         <OwnerPasswordModal
           title="Admin PIN দিয়ে অনুমোদন করুন"
-          description={`সর্বনিম্ন বিক্রয়মূল্য ₹${Math.round(totalMinAllowed)}-এর কমে বিল করার জন্য Owner পাসওয়ার্ড/পিন দিন।`}
+          description="অনুমোদিত সর্বনিম্ন বিক্রয়মূল্যের কমে বিল করার জন্য Owner পাসওয়ার্ড/পিন দিন।"
           onConfirm={async () => {
             setAdminPinApproved(true);
             setShowPinModal(false);
@@ -989,3 +989,4 @@ export default function PosBilling() {
     </div>
   );
 }
+```[cite: 3]
