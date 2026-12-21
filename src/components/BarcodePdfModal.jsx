@@ -30,6 +30,7 @@ function createMiniBarcodeDataUrl(codeValue, labelText, priceText) {
   const finalCanvas = document.createElement('canvas');
   finalCanvas.width = Math.max(canvas.width, 160);
   finalCanvas.height = canvas.height + 16;
+
   const ctx = finalCanvas.getContext('2d');
   if (ctx) {
     ctx.fillStyle = '#ffffff';
@@ -60,7 +61,6 @@ async function savePdfDirect(doc, fileName) {
         cap.isNative)
   );
 
-  // ১. Android/iOS Native APK (Capacitor)-এর জন্য (কোনো static import ছাড়াই)
   if (isNative) {
     const base64Data = docToBase64(doc);
     const fsPlugin = cap?.Plugins?.Filesystem;
@@ -81,15 +81,12 @@ async function savePdfDirect(doc, fileName) {
             url: savedFile.uri,
             dialogTitle: 'PDF সেভ বা প্রিন্ট করুন',
           });
-        } catch {
-          // ইউজার শেয়ার পপ-আপ বন্ধ করলেও ফাইল Documents-এ সেভ হয়ে গেছে
-        }
+        } catch {}
       }
       return 'capacitor-documents';
     }
   }
 
-  // ২. মোবাইলের Web Share API সাপোর্ট থাকলে
   try {
     const pdfBlob = doc.output('blob');
     const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
@@ -100,11 +97,8 @@ async function savePdfDirect(doc, fileName) {
       });
       return 'web-share';
     }
-  } catch {
-    // ফলব্যাক হিসেবে ব্রাউজার ডাউনলোডে যাবে
-  }
+  } catch {}
 
-  // ৩. ওয়েব ব্রাউজারে সরাসরি ডাউনলোড
   try {
     doc.save(fileName);
     return 'browser-save';
@@ -162,8 +156,8 @@ export function BarcodePdfModal({ parts = [], onClose }) {
 
     setGenerating(true);
     setStatusNote('');
+
     try {
-      // ছোট পার্টসের স্টিকারের জন্য A4 পেজে 4x10 = 40টি ছোট লেবেল
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
       const pageWidth = 210;
       const pageHeight = 297;
@@ -175,7 +169,6 @@ export function BarcodePdfModal({ parts = [], onClose }) {
       const gapY = 2;
       const cellWidth = (pageWidth - marginX * 2 - gapX * (cols - 1)) / cols;
       const cellHeight = (pageHeight - marginY * 2 - gapY * (rows - 1)) / rows;
-
       const imageCache = new Map();
 
       selectedItems.forEach((item, idx) => {
@@ -196,8 +189,8 @@ export function BarcodePdfModal({ parts = [], onClose }) {
             createMiniBarcodeDataUrl(item.code, item.name, item.price)
           );
         }
-        const imgData = imageCache.get(cacheKey);
 
+        const imgData = imageCache.get(cacheKey);
         const x = marginX + col * (cellWidth + gapX);
         const y = marginY + row * (cellHeight + gapY);
 
@@ -215,24 +208,25 @@ export function BarcodePdfModal({ parts = [], onClose }) {
 
       const fileName = `mini-parts-barcodes-${Date.now()}.pdf`;
       const mode = await savePdfDirect(doc, fileName);
+
       if (mode === 'capacitor-documents') {
-        setStatusNote(`ফোনের Documents ফোল্ডারে সেভ হয়েছে: ${fileName}`);
+        setStatusNote(`ফোনের Documents ফোল্ডারে সেভ হয়েছে: ${fileName}`);
       } else {
-        setStatusNote('PDF ডাউনলোড শুরু হয়েছে।');
+        setStatusNote('PDF ডাউনলোড শুরু হয়েছে।');
       }
     } catch (err) {
-      setStatusNote(`সমস্যা হয়েছে: ${err?.message || 'PDF সেভ করা যায়নি'}`);
+      setStatusNote(`সমস্যা হয়েছে: ${err?.message || 'PDF সেভ করা যায়নি'}`);
     } finally {
       setGenerating(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3">
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-lg font-bold text-slate-900">
               ছোট পার্টস বারকোড PDF
             </h2>
             <p className="text-xs text-slate-500">
@@ -242,30 +236,38 @@ export function BarcodePdfModal({ parts = [], onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+            aria-label="বন্ধ করুন"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-2 overflow-y-auto p-3">
+        <div className="flex-1 space-y-2 overflow-y-auto px-5 py-4">
           {parts.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-500">
-              কোনো পার্টস পাওয়া যায়নি।
-            </p>
+            <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
+              কোনো পার্টস পাওয়া যায়নি।
+            </div>
           ) : (
             parts.map((part) => {
               const code = part.barcode || part.sku || part.id;
+              const price =
+                part.retail_price ?? part.mechanic_price ?? part.price;
               return (
                 <div
                   key={part.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5"
                 >
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-bold text-slate-900">
+                    <div className="truncate text-sm font-semibold text-slate-900">
                       {part.name}
-                    </p>
-                    <p className="text-xs text-slate-500">কোড: {code}</p>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      কোড: {code}
+                      {price !== undefined && price !== null && price !== ''
+                        ? ` · ₹${price}`
+                        : ''}
+                    </div>
                   </div>
                   <input
                     type="number"
@@ -273,36 +275,36 @@ export function BarcodePdfModal({ parts = [], onClose }) {
                     placeholder="0"
                     value={counts[part.id] ?? ''}
                     onChange={(e) => handleCountChange(part.id, e.target.value)}
-                    className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-sm font-bold text-slate-900"
+                    className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-sm font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
               );
             })
           )}
+
+          {statusNote && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-medium text-blue-800">
+              {statusNote}
+            </div>
+          )}
         </div>
 
-        <div className="border-t border-slate-200 bg-white px-4 py-3">
-          {statusNote && (
-            <p className="mb-2 text-xs font-semibold text-emerald-700">
-              {statusNote}
-            </p>
-          )}
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-700">
-              মোট স্টিকার: <strong>{totalStickers}</strong> পিস
-            </span>
-            <button
-              type="button"
-              disabled={totalStickers === 0 || generating}
-              onClick={handleGeneratePdf}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
-            >
-              <FileDown className="h-4 w-4" />
-              {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
-
-
-
-
-
-);
+        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+          <div className="text-sm font-semibold text-slate-700">
+            মোট স্টিকার: <span className="text-slate-900">{totalStickers}</span>{' '}
+            পিস
+          </div>
+          <button
+            type="button"
+            disabled={totalStickers === 0 || generating}
+            onClick={handleGeneratePdf}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-blue-700 disabled:opacity-40"
+          >
+            <FileDown className="h-4 w-4" />
+            {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
