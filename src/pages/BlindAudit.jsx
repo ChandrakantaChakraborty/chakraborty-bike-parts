@@ -24,7 +24,6 @@ const AUDIT_SETTINGS_STORAGE_KEY = 'ck_audit_settings_v1';
 const DEFAULT_AUDIT_SETTINGS = {
   auditItemCount: 3, // 0 - 10
   minPriceForAudit: 200, // ₹
-  ownerPin: '1234', // Owner PIN / Password (env override supported)
 };
 
 function todayIsoLocal() {
@@ -44,13 +43,6 @@ function formatTimeLocal(isoOrTs) {
     minute: '2-digit',
     second: '2-digit',
   });
-}
-
-function getExpectedOwnerPin() {
-  const envPin =
-    import.meta?.env?.VITE_OWNER_AUDIT_PIN ||
-    import.meta?.env?.VITE_OWNER_PASSWORD;
-  return envPin ? String(envPin).trim() : DEFAULT_AUDIT_SETTINGS.ownerPin;
 }
 
 function loadAuditSettings() {
@@ -134,11 +126,12 @@ export default function BlindAudit({ onAuditLockChange }) {
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const isToday = selectedDate === todayIso;
 
-  // Owner Audit Settings (PIN protected)
+  // Owner Audit Settings (Owner login password protected)
   const [auditSettings, setAuditSettings] = useState(() => loadAuditSettings());
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [pinChecking, setPinChecking] = useState(false);
   const [settingsUnlocked, setSettingsUnlocked] = useState(false);
   const [settingsPanelOpen, setSettingsPanelOpen] = useState(false);
   const [draftCount, setDraftCount] = useState(auditSettings.auditItemCount);
@@ -184,7 +177,6 @@ export default function BlindAudit({ onAuditLockChange }) {
   const hasCheckedInToday = Boolean(myAttendance?.check_in_at);
   const hasCheckedOutToday = Boolean(myAttendance?.check_out_at);
 
-  // Shudhu NIJER (profile.id) pending audit thaklei navigation lock hobe
   const hasPendingAudit = useMemo(() => {
     if (!isToday || !isShopClosedToday || !profile?.id) return false;
     return audits.some((a) => {
@@ -199,7 +191,6 @@ export default function BlindAudit({ onAuditLockChange }) {
     });
   }, [isToday, isShopClosedToday, profile?.id, audits]);
 
-  // Blind count rule: Parts Inventory page-o jate ei part-gulo lock dekhte pare
   const lockedPartIdsForMe = useMemo(() => {
     if (!profile?.id) return [];
     const ids = new Set();
@@ -260,7 +251,6 @@ export default function BlindAudit({ onAuditLockChange }) {
         .eq('attendance_date', todayIso);
 
       if (attErr) {
-        // Fallback to localStorage if table doesn't exist yet
         const localKey = `ck_attendance_${todayIso}`;
         const localMap = JSON.parse(localStorage.getItem(localKey) || '{}');
         const rows = Object.values(localMap);
@@ -298,14 +288,12 @@ export default function BlindAudit({ onAuditLockChange }) {
         setStaffProfiles(profs || []);
       }
 
-      // History for "আমার রেকর্ড" (strictly own records, read-only)
-      let histQuery = supabase
+      const { data: histRows } = await supabase
         .from('blind_audits')
         .select('*')
         .or(`assigned_user_id.eq.${profile.id},staff_id.eq.${profile.id}`)
         .order('shift_date', { ascending: false })
         .limit(100);
-      const { data: histRows } = await histQuery;
       setHistoryAudits(histRows || []);
 
       if (!targetShift) {
@@ -325,7 +313,6 @@ export default function BlindAudit({ onAuditLockChange }) {
         .or(`shift_id.eq.${targetShift.id},shift_date.eq.${selectedDate}`)
         .order('created_at', { ascending: true });
 
-      // Non-privileged (staff) keu karor ta dekhte pabe na—strictly nijeder ta
       if (!isPrivileged) {
         query = query.or(
           `assigned_user_id.eq.${profile.id},staff_id.eq.${profile.id}`
@@ -380,7 +367,7 @@ export default function BlindAudit({ onAuditLockChange }) {
     );
   }, [isPrivileged, viewMode, myAudits, historyAudits, audits, selectedStaffFilter]);
 
-  // Owner PIN verification
+  // Owner login password verification via Supabase Auth
   const handleOpenAuditSettings = () => {
     if (!isPrivileged) {
       setError('শুধুমাত্র Owner এই সেটিংস খুলতে পারবেন।');
@@ -391,24 +378,50 @@ export default function BlindAudit({ onAuditLockChange }) {
     setPinModalOpen(true);
   };
 
-  const handleVerifyPin = (e) => {
+  const handleVerifyPin = async (e) => {
     e.preventDefault();
-    const expected = getExpectedOwnerPin();
-    if (String(pinInput).trim() !== expected) {
-      setPinError('ভুল Owner পাসওয়ার্ড/PIN! সেটিংস খোলা যাবে না।');
+    const enteredPassword = String(pinInput || '').trim();
+    if (!enteredPassword) {
+      setPinError('Owner লগইন পাসওয়ার্ড দিন।');
       return;
     }
-    setSettingsUnlocked(true);
-    setPinModalOpen(false);
+
+    const ownerEmail = profile?.email;
+    if (!ownerEmail) {
+      setPinError('Owner অ্যাকাউন্টের ইমেইল পাওয়া যাচ্ছে না।');
+      return;
+    }
+
+    setPinChecking(true);
     setPinError('');
-    setDraftCount(auditSettings.auditItemCount);
-    setDraftMinPrice(auditSettings.minPriceForAudit);
-    setSettingsPanelOpen(true);
+    try {
+      const { error: authErr } = await supabase.auth.signInWithPassword({
+        email: ownerEmail,
+        password: enteredPassword,
+      });
+
+      if (authErr) {
+        setPinError('ভুল Owner লগইন পাসওয়ার্ড! সেটিংস খোলা যাবে না।');
+        return;
+      }
+
+      setSettingsUnlocked(true);
+      setPinModalOpen(false);
+      setPinInput('');
+      setPinError('');
+      setDraftCount(auditSettings.auditItemCount);
+      setDraftMinPrice(auditSettings.minPriceForAudit);
+      setSettingsPanelOpen(true);
+    } catch {
+      setPinError('পাসওয়ার্ড যাচাই করা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setPinChecking(false);
+    }
   };
 
   const handleSaveAuditSettings = async () => {
     if (!isPrivileged || !settingsUnlocked) {
-      setError('সঠিক পাসওয়ার্ড ছাড়া সেটিংস সেভ করা যাবে না।');
+      setError('সঠিক লগইন পাসওয়ার্ড ছাড়া সেটিংস সেভ করা যাবে না।');
       return;
     }
     const clampedCount = Math.min(10, Math.max(0, Number(draftCount) || 0));
@@ -437,7 +450,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         { onConflict: 'id' }
       );
     } catch {
-      // LocalStorage is already saved as fallback
+      // LocalStorage fallback already saved
     }
 
     await recordActivityLog({
@@ -522,7 +535,6 @@ export default function BlindAudit({ onAuditLockChange }) {
     const minPrice = auditSettings.minPriceForAudit;
     if (!count || count <= 0) return [];
 
-    // Existing pending/assigned audits for this user today
     if (activeShift?.id) {
       const { data: existing } = await supabase
         .from('blind_audits')
@@ -584,7 +596,6 @@ export default function BlindAudit({ onAuditLockChange }) {
       .select();
 
     if (insErr) {
-      // Fallback in-memory items if DB insert fails
       return rowsToInsert.map((r, idx) => ({
         ...r,
         id: `local_${todayIso}_${profile.id}_${idx}`,
@@ -651,7 +662,9 @@ export default function BlindAudit({ onAuditLockChange }) {
 
     for (const item of items) {
       const counted = Number(countsMap[item.id]);
-      const expected = Number(item.expected_stock ?? item.system_qty_snapshot ?? 0);
+      const expected = Number(
+        item.expected_stock ?? item.system_qty_snapshot ?? 0
+      );
       const discrepancy = counted - expected;
       const status = discrepancy === 0 ? 'matched' : 'mismatch_alert';
 
@@ -1027,7 +1040,7 @@ export default function BlindAudit({ onAuditLockChange }) {
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Top Attendance Bar (Check-In / Check-Out / Completed Badge) */}
+      {/* Top Attendance Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
         <div>
           <p className="text-xs font-semibold text-slate-500">
@@ -1087,7 +1100,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       </div>
 
-      {/* Owner PIN Modal */}
+      {/* Owner Login Password Modal */}
       {pinModalOpen && isPrivileged && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <form
@@ -1098,7 +1111,7 @@ export default function BlindAudit({ onAuditLockChange }) {
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 text-blue-600" />
                 <h3 className="text-sm font-bold text-slate-900">
-                  Owner পাসওয়ার্ড / PIN দিন
+                  Owner লগইন পাসওয়ার্ড দিন
                 </h3>
               </div>
               <button
@@ -1111,12 +1124,15 @@ export default function BlindAudit({ onAuditLockChange }) {
             </div>
 
             <div className="mt-4 space-y-3">
+              <p className="text-xs text-slate-500">
+                অ্যাকাউন্ট: <strong className="text-slate-800">{profile?.email}</strong>
+              </p>
               <input
                 type="password"
                 autoFocus
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
-                placeholder="Owner PIN / Password"
+                placeholder="Owner login password"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
               />
               {pinError && (
@@ -1134,9 +1150,10 @@ export default function BlindAudit({ onAuditLockChange }) {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+                  disabled={pinChecking}
+                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  খুলুন
+                  {pinChecking ? 'যাচাই হচ্ছে...' : 'খুলুন'}
                 </button>
               </div>
             </div>
@@ -1144,7 +1161,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {/* Owner Audit Settings Panel (only after PIN verification) */}
+      {/* Owner Audit Settings Panel */}
       {isPrivileged && settingsUnlocked && settingsPanelOpen && (
         <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
           <div className="flex items-center justify-between">
@@ -1344,7 +1361,9 @@ export default function BlindAudit({ onAuditLockChange }) {
               setConfirmCloseOpen(false);
               if (!e.target.value) return;
               if (!isPrivileged && e.target.value !== todayIso) {
-                setError('স্টাফ শুধুমাত্র আজকের তারিখের ডেটা দেখতে ও এন্ট্রি করতে পারবেন।');
+                setError(
+                  'স্টাফ শুধুমাত্র আজকের তারিখের ডেটা দেখতে ও এন্ট্রি করতে পারবেন।'
+                );
                 setSelectedDate(todayIso);
                 return;
               }
@@ -1418,7 +1437,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {/* Navigation Tabs: Staff gets "আমার রেকর্ড" (read-only), Owner gets MY / ALL / HISTORY */}
+      {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
           <button
@@ -1490,7 +1509,7 @@ export default function BlindAudit({ onAuditLockChange }) {
         </div>
       )}
 
-      {/* Owner Master Attendance Summary in ALL mode */}
+      {/* Owner Master Attendance Summary */}
       {isPrivileged && viewMode === 'ALL' && attendanceList.length > 0 && (
         <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
