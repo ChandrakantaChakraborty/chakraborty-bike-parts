@@ -377,7 +377,7 @@ export default function AiAssistant() {
         supabase
           .from('parts')
           .select(
-            'id, part_name, name, current_stock, stock_qty, min_stock_alert, min_stock, cost_price, purchase_price, retail_mrp'
+            'id, part_name, name, current_stock, stock_qty, min_stock_alert, min_stock, cost_price, purchase_price, retail_price, retail_mrp, mechanic_price, mechanic_rate'
           ),
         supabase
           .from('blind_audits')
@@ -523,6 +523,14 @@ export default function AiAssistant() {
         part_id: p.id,
         part_name: p.part_name || p.name || `Part #${p.id}`,
         unit_cost_price: Number(p.cost_price ?? p.purchase_price ?? 0),
+        retail_price: Number(p.retail_price ?? p.retail_mrp ?? 0),
+        retail_mrp: Number(p.retail_mrp ?? p.retail_price ?? 0),
+        mechanic_price: Number(
+          p.mechanic_price ?? p.mechanic_rate ?? p.retail_price ?? p.retail_mrp ?? 0
+        ),
+        mechanic_rate: Number(
+          p.mechanic_rate ?? p.mechanic_price ?? p.retail_mrp ?? p.retail_price ?? 0
+        ),
         stock: Number(p.current_stock ?? p.stock_qty ?? 0),
       }));
 
@@ -671,7 +679,7 @@ export default function AiAssistant() {
         net_profit_after_discount: netProfitAfterDiscount,
         missing_cost_items_count: missingCostCount,
         sold_parts_detail: soldPartsDetail,
-        parts_cost_catalog: catalogCostPrice.slice(0, 80),
+        parts_cost_catalog: catalogCostPrice,
         audits_count: audits.length,
         mismatch_count: mismatchCount,
         low_stock_count: lowStockParts.length,
@@ -814,7 +822,7 @@ export default function AiAssistant() {
           '- Give a clear, direct, and complete answer to what the user asked without dumping unrelated sections unless asked for "পুরো রিপোর্ট দাও".',
           'DATA RULES:',
           '1. Use ONLY numbers from VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY.',
-          '2. When asked about a part cost price (কেনা দাম), check `sold_parts_detail` and `parts_cost_catalog` (even for partial/spelling variations like helmet/helmate) and give the exact `unit_cost_price`.',
+          '2. Always check `VERIFIED_SQL_REPORT.parts_cost_catalog` (as well as `sold_parts_detail`) for the latest added or edited part prices (`unit_cost_price`, `retail_price`, `retail_mrp`, `mechanic_price`, `mechanic_rate`), live `stock`, and details (even for partial/spelling variations like helmet/helmate).',
           '3. Profit must ALWAYS be discount-adjusted `net_profit_after_discount`.',
           '4. Waived dues are NOT cash/UPI collections.',
           `APP_SECTIONS:
