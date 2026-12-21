@@ -11,7 +11,10 @@ import {
   Route,
   Navigate,
   useLocation,
+  useNavigate,
 } from 'react-router-dom';
+import { Lock, ShieldCheck, X } from 'lucide-react';
+import { supabase } from './config/supabase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
 import { AppShell } from './components/layout/AppShell';
@@ -28,6 +31,19 @@ import {
   settleDuePayment,
 } from './services/auditService';
 
+const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
+
+function isOwnerOrSuperAdmin(profile, isOwner) {
+  const role = String(profile?.role || '').trim().toLowerCase();
+  return (
+    Boolean(isOwner) ||
+    role === 'owner' ||
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    role === 'admin'
+  );
+}
+
 const AuditLockContext = createContext({
   auditLocked: false,
   setAuditLocked: () => {},
@@ -35,6 +51,16 @@ const AuditLockContext = createContext({
 
 export function useAuditLock() {
   return useContext(AuditLockContext);
+}
+
+const RouteSecurityContext = createContext({
+  unlockedPath: null,
+  requestSensitiveAccess: () => {},
+  clearUnlockedPath: () => {},
+});
+
+export function useRouteSecurity() {
+  return useContext(RouteSecurityContext);
 }
 
 function AuditLockProvider({ children }) {
@@ -56,15 +82,263 @@ function AuditLockedRoute({ children }) {
   const { profile, isOwner } = useAuth();
   const location = useLocation();
 
-  const role = String(profile?.role || '').toLowerCase();
-  const isPrivileged =
-    Boolean(isOwner) || role === 'owner' || role === 'super_admin';
+  const isPrivileged = isOwnerOrSuperAdmin(profile, isOwner);
 
   if (isPrivileged && auditLocked && location.pathname !== '/blind-audit') {
     return <Navigate to="/blind-audit" replace />;
   }
 
   return children;
+}
+
+function RoutePasswordModal({
+  open,
+  targetPath,
+  onCancel,
+  onVerified,
+}) {
+  const { profile } = useAuth();
+  const [password, setPassword] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setPassword('');
+      setErrorMsg('');
+      setChecking(false);
+    }
+  }, [open, targetPath]);
+
+  if (!open) return null;
+
+  const sectionNames = {
+    '/inventory': 'Parts',
+    '/logs': 'Logs',
+    '/ai': 'AI',
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const entered = String(password || '').trim();
+    const email = String(profile?.email || '').trim();
+
+    if (!email || !entered) {
+      setErrorMsg('ভুল পাসওয়ার্ড! আবার চেষ্টা করুন।');
+      return;
+    }
+
+    setChecking(true);
+    setErrorMsg('');
+
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password: entered,
+      });
+
+      if (error) {
+        setErrorMsg('ভুল পাসওয়ার্ড! আবার চেষ্টা করুন।');
+        return;
+      }
+
+      setPassword('');
+      onVerified(targetPath);
+    } catch {
+      setErrorMsg('ভুল পাসওয়ার্ড! আবার চেষ্টা করুন।');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-blue-600" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                এই সেকশনে প্রবেশ করতে Owner / Superadmin পাসওয়ার্ড দিন
+              </h3>
+              <p className="text-xs text-slate-500">
+                সেকশন: <strong>{sectionNames[targetPath] || targetPath}</strong>{' '}
+                • {profile?.full_name || profile?.email}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <input
+            type="password"
+            autoFocus
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (errorMsg) setErrorMsg('');
+            }}
+            placeholder="Owner / Superadmin পাসওয়ার্ড"
+            className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+          />
+
+          {errorMsg && (
+            <p className="text-xs font-bold text-rose-600">{errorMsg}</p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              বাতিল
+            </button>
+            <button
+              type="submit"
+              disabled={checking}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              {checking ? 'যাচাই হচ্ছে...' : 'প্রবেশ করুন'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function SensitiveRouteGuard({ path, title, children }) {
+  const { profile, isOwner } = useAuth();
+  const location = useLocation();
+  const { unlockedPath, requestSensitiveAccess } = useRouteSecurity();
+
+  const canAccess = isOwnerOrSuperAdmin(profile, isOwner);
+
+  // Staff accounts cannot access Parts, Logs, or AI routes
+  if (!canAccess) {
+    return <Navigate to="/pos" replace />;
+  }
+
+  const isUnlockedForCurrentRoute =
+    unlockedPath === path && location.pathname === path;
+
+  if (!isUnlockedForCurrentRoute) {
+    return (
+      <AppShell title={title}>
+        <div className="mx-auto mt-8 max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+          <Lock className="mx-auto h-8 w-8 text-blue-600" />
+          <h3 className="mt-3 text-base font-bold text-slate-900">
+            এই সেকশনে প্রবেশ করতে Owner / Superadmin পাসওয়ার্ড দিন
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            ট্যাব পরিবর্তনের সাথে সাথে {title} স্বয়ংক্রিয়ভাবে লক হয়ে গেছে।
+          </p>
+          <button
+            type="button"
+            onClick={() => requestSensitiveAccess(path)}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
+          >
+            <ShieldCheck className="h-4 w-4" /> পাসওয়ার্ড দিয়ে খুলুন
+          </button>
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell title={title}>
+      {children}
+    </AppShell>
+  );
+}
+
+function RouterSecurityShell({ children }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { profile, isOwner } = useAuth();
+
+  const canAccessSensitive = isOwnerOrSuperAdmin(profile, isOwner);
+  const [unlockedPath, setUnlockedPath] = useState(null);
+  const [pendingPath, setPendingPath] = useState(null);
+
+  // Auto-lock whenever the user navigates away from a sensitive route
+  useEffect(() => {
+    const currentPath = location.pathname;
+    if (!SENSITIVE_PATHS.has(currentPath)) {
+      setUnlockedPath(null);
+    } else if (!canAccessSensitive) {
+      setUnlockedPath(null);
+      setPendingPath(null);
+      navigate('/pos', { replace: true });
+    } else if (unlockedPath && unlockedPath !== currentPath) {
+      setUnlockedPath(null);
+      setPendingPath(currentPath);
+    }
+  }, [location.pathname, canAccessSensitive, unlockedPath, navigate]);
+
+  const requestSensitiveAccess = useCallback(
+    (targetPath) => {
+      if (!canAccessSensitive) {
+        navigate('/pos', { replace: true });
+        return;
+      }
+      setUnlockedPath(null);
+      setPendingPath(targetPath);
+    },
+    [canAccessSensitive, navigate]
+  );
+
+  const clearUnlockedPath = useCallback(() => {
+    setUnlockedPath(null);
+  }, []);
+
+  const handleCancelModal = useCallback(() => {
+    setPendingPath(null);
+    if (SENSITIVE_PATHS.has(location.pathname) && unlockedPath !== location.pathname) {
+      navigate('/pos', { replace: true });
+    }
+  }, [location.pathname, unlockedPath, navigate]);
+
+  const handleVerified = useCallback(
+    (targetPath) => {
+      setUnlockedPath(targetPath);
+      setPendingPath(null);
+      if (location.pathname !== targetPath) {
+        navigate(targetPath);
+      }
+    },
+    [location.pathname, navigate]
+  );
+
+  return (
+    <RouteSecurityContext.Provider
+      value={{
+        unlockedPath,
+        requestSensitiveAccess,
+        clearUnlockedPath,
+      }}
+    >
+      {children}
+      <RoutePasswordModal
+        open={Boolean(pendingPath) && canAccessSensitive}
+        targetPath={pendingPath}
+        onCancel={handleCancelModal}
+        onVerified={handleVerified}
+      />
+    </RouteSecurityContext.Provider>
+  );
 }
 
 function BlindAuditRouteView() {
@@ -312,85 +586,87 @@ export default function App() {
     <AuthProvider>
       <AuditLockProvider>
         <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<Login />} />
+          <RouterSecurityShell>
+            <Routes>
+              <Route path="/login" element={<Login />} />
 
-            <Route
-              path="/pos"
-              element={
-                <ProtectedRoute>
-                  <AuditLockedRoute>
-                    <AppShell title="POS Billing">
-                      <PosBilling />
-                    </AppShell>
-                  </AuditLockedRoute>
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/pos"
+                element={
+                  <ProtectedRoute>
+                    <AuditLockedRoute>
+                      <AppShell title="POS Billing">
+                        <PosBilling />
+                      </AppShell>
+                    </AuditLockedRoute>
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/inventory"
-              element={
-                <ProtectedRoute>
-                  <AuditLockedRoute>
-                    <AppShell title="Spare Parts">
-                      <Parts />
-                    </AppShell>
-                  </AuditLockedRoute>
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/inventory"
+                element={
+                  <ProtectedRoute requireOwner>
+                    <AuditLockedRoute>
+                      <SensitiveRouteGuard path="/inventory" title="Spare Parts">
+                        <Parts />
+                      </SensitiveRouteGuard>
+                    </AuditLockedRoute>
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/blind-audit"
-              element={
-                <ProtectedRoute>
-                  <BlindAuditRouteView />
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/blind-audit"
+                element={
+                  <ProtectedRoute>
+                    <BlindAuditRouteView />
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/cash-closing"
-              element={
-                <ProtectedRoute>
-                  <AuditLockedRoute>
-                    <AppShell title="Cash Closing">
-                      <CashClosing />
-                    </AppShell>
-                  </AuditLockedRoute>
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/cash-closing"
+                element={
+                  <ProtectedRoute>
+                    <AuditLockedRoute>
+                      <AppShell title="Cash Closing">
+                        <CashClosing />
+                      </AppShell>
+                    </AuditLockedRoute>
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/logs"
-              element={
-                <ProtectedRoute requireOwner>
-                  <AuditLockedRoute>
-                    <AppShell title="Activity Logs">
-                      <ActivityLogs />
-                    </AppShell>
-                  </AuditLockedRoute>
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/logs"
+                element={
+                  <ProtectedRoute requireOwner>
+                    <AuditLockedRoute>
+                      <SensitiveRouteGuard path="/logs" title="Activity Logs">
+                        <ActivityLogs />
+                      </SensitiveRouteGuard>
+                    </AuditLockedRoute>
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/ai"
-              element={
-                <ProtectedRoute requireOwner>
-                  <AuditLockedRoute>
-                    <AppShell title="AI Auditor">
-                      <AiAuditorRouteView />
-                    </AppShell>
-                  </AuditLockedRoute>
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/ai"
+                element={
+                  <ProtectedRoute requireOwner>
+                    <AuditLockedRoute>
+                      <SensitiveRouteGuard path="/ai" title="AI Auditor">
+                        <AiAuditorRouteView />
+                      </SensitiveRouteGuard>
+                    </AuditLockedRoute>
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route path="*" element={<Navigate to="/pos" replace />} />
-          </Routes>
+              <Route path="*" element={<Navigate to="/pos" replace />} />
+            </Routes>
+          </RouterSecurityShell>
         </BrowserRouter>
       </AuditLockProvider>
     </AuthProvider>
