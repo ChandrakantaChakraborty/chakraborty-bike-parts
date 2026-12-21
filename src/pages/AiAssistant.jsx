@@ -225,6 +225,39 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
     ...(auditLogsRes.data || []),
   ].filter((l) => isDateInRangeLocal(l.created_at, fromDate, toDate));
 
+  const partActivityActions = new Set([
+    'ADD_PART',
+    'UPDATE_PART',
+    'DELETE_PART',
+    'ADJUST_STOCK',
+    'PLACE_ORDER',
+    'RECEIVE_STOCK',
+  ]);
+
+  const partActivityLogs = combinedLogs
+    .filter((l) => {
+      const rawAction = String(l.action || l.action_type || '').toUpperCase();
+      if (partActivityActions.has(rawAction) || rawAction.startsWith('DELETE_PART')) {
+        return true;
+      }
+      const desc = String(l.description || l.details || '').toLowerCase();
+      return (
+        rawAction.includes('PART') ||
+        rawAction.includes('STOCK') ||
+        rawAction.includes('ORDER') ||
+        desc.includes('part') ||
+        desc.includes('stock') ||
+        desc.includes('পার্টস') ||
+        desc.includes('স্টক')
+      );
+    })
+    .map((l) => ({
+      action: l.action || l.action_type,
+      description: l.description || l.details,
+      user_id: l.user_id || l.metadata?.created_by,
+      time: l.created_at,
+    }));
+
   const dueSettlementLogs = combinedLogs.filter((l) => {
     const act = String(l.action || l.action_type || l.event_type || '').toLowerCase();
     const entity = String(l.entity_type || l.table_name || '').toLowerCase();
@@ -313,6 +346,7 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       cash_collected: Number(oldDueCashCollected.toFixed(2)),
       records: oldDueList,
     },
+    part_activity_logs: partActivityLogs,
     to_order_wishlist: toOrderWishlist,
     pending_orders: pendingOrders,
     confirmed_deliveries: confirmedDeliveries,
@@ -428,6 +462,11 @@ export default function AiAssistant() {
         return id ? `Staff (${String(id).slice(0, 6)})` : 'Unknown';
       };
 
+      const resolvedPartActivityLogs = (summary.part_activity_logs || []).map((item) => ({
+        ...item,
+        staff_name: resolveStaffName(item.user_id, item.staff_name),
+      }));
+
       // ৩. যদি due_payments বা logs না পাওয়া যায়, তবে পুরনো বিলের updated_at আজকে কি না তা ব্যাকআপ হিসেবে দেখা
       let finalDueSummary = summary.old_due_collections;
       if (finalDueSummary.count === 0) {
@@ -455,10 +494,6 @@ export default function AiAssistant() {
             cash_collected: 0,
             records: fallbackRecords,
           };
-          setOpsSummary((prev) => ({
-            ...prev,
-            old_due_collections: finalDueSummary,
-          }));
         }
       }
 
@@ -651,7 +686,9 @@ export default function AiAssistant() {
       const updatedSummary = {
         ...summary,
         old_due_collections: finalDueSummary,
+        part_activity_logs: resolvedPartActivityLogs,
       };
+      setOpsSummary(updatedSummary);
 
       const computedReport = {
         from_date: fromDate,
@@ -819,6 +856,7 @@ export default function AiAssistant() {
           '- Never show raw UUIDs to the user; always use `staff_name` from `staff_performance` or `bills_breakdown`.',
           '- When asked about due settlements ("কতজন বকেয়া শোধ করেছে?"), always check `CLEAN_OPS_SUMMARY.old_due_collections.records` and list customer names, amount paid, and payment method.',
           '- When asked about suspicious entries or cash mismatch ("সন্দেহজনক মান" or "ক্যাশ কেন বেশি"), check `bills_breakdown` for `overpaid_extra > 0` (where paid_amount is higher than bill_amount, e.g., typing 17800 instead of 1780) and clearly point out the exact bill number and amount.',
+          '- When asked if anyone added, edited, deleted, or adjusted stock of any parts ("কেউ কি পার্টস অ্যাড বা এডিট করেছে?"), check CLEAN_OPS_SUMMARY.part_activity_logs and clearly list the staff_name, time, and exact part details. If part_activity_logs is empty, clearly state that no parts were added or edited in the selected date range.',
           '- Give a clear, direct, and complete answer to what the user asked without dumping unrelated sections unless asked for "পুরো রিপোর্ট দাও".',
           'DATA RULES:',
           '1. Use ONLY numbers from VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY.',
