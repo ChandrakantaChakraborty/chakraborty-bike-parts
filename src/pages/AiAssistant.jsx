@@ -90,6 +90,17 @@ function cleanReplyText(raw) {
   return String(raw).replace(/\*\*/g, '');
 }
 
+function isDateInRangeLocal(isoStr, fromDate, toDate) {
+  if (!isoStr) return false;
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) {
+    const slice = String(isoStr).slice(0, 10);
+    return slice >= fromDate && slice <= toDate;
+  }
+  const localStr = toIsoDateLocal(d);
+  return localStr >= fromDate && localStr <= toDate;
+}
+
 function ChartTooltip({ active, payload, label, chartMode }) {
   if (!active || !payload || payload.length === 0) return null;
   const row = payload[0]?.payload || {};
@@ -122,7 +133,7 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
   const fromIso = `${fromDate}T00:00:00`;
   const toIso = `${toDate}T23:59:59.999`;
 
-  const [ordersRes, waiversRes, demandRes, duePaymentsRes, dueLogsRes] = await Promise.all([
+  const [ordersRes, waiversRes, demandRes, duePaymentsRes, dueLogsRes, auditLogsRes] = await Promise.all([
     supabase
       .from('stock_orders')
       .select('status, ordered_qty, received_qty, received_at, parts(name, part_name, stock_qty, current_stock)')
@@ -141,13 +152,16 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
     supabase
       .from('due_payments')
       .select('*')
-      .gte('created_at', fromIso)
-      .lte('created_at', toIso),
+      .order('created_at', { ascending: false })
+      .limit(200),
     supabase
       .from('activity_logs')
       .select('*')
-      .gte('created_at', fromIso)
-      .lte('created_at', toIso)
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('audit_logs')
+      .select('*')
       .order('created_at', { ascending: false })
       .limit(200),
   ]);
@@ -185,8 +199,7 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       (r) =>
         r.status === 'received' &&
         r.received_at &&
-        r.received_at.slice(0, 10) >= fromDate &&
-        r.received_at.slice(0, 10) <= toDate
+        isDateInRangeLocal(r.received_at, fromDate, toDate)
     )
     .slice(0, 20)
     .map((r) => ({
@@ -200,29 +213,44 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
     0
   );
 
-  // ১. due_payments এবং activity_logs দুটো থেকেই ডিউ শোধের হিসাব বের করা
-  const duePayments = duePaymentsRes.data || [];
-  const logs = dueLogsRes.data || [];
-  const dueSettlementLogs = logs.filter((l) => {
-    const act = String(l.action || l.event_type || '').toLowerCase();
-    const desc = String(l.description || '').toLowerCase();
+  // ১. due_payments থেকে (স্থানীয় তারিখ বা payment_date অনুযায়ী ফিল্টার)
+  const rawDuePayments = (duePaymentsRes.data || []).filter((p) => {
+    const dt = p.payment_date || p.paid_at || p.created_at;
+    return isDateInRangeLocal(dt, fromDate, toDate);
+  });
+
+  // ২. activity_logs এবং audit_logs দুটো থেকেই ডিউ শোধ খোঁজা
+  const combinedLogs = [
+    ...(dueLogsRes.data || []),
+    ...(auditLogsRes.data || []),
+  ].filter((l) => isDateInRangeLocal(l.created_at, fromDate, toDate));
+
+  const dueSettlementLogs = combinedLogs.filter((l) => {
+    const act = String(l.action || l.action_type || l.event_type || '').toLowerCase();
+    const entity = String(l.entity_type || l.table_name || '').toLowerCase();
+    const desc = String(l.description || l.details || '').toLowerCase();
+    if (act.includes('create_bill') || act.includes('waive')) return false;
     return (
+      entity.includes('due_payment') ||
       act.includes('due') ||
       act.includes('settle') ||
-      act.includes('payment') ||
+      act.includes('collect') ||
       desc.includes('ডিউ শোধ') ||
       desc.includes('বাকি শোধ') ||
-      desc.includes('due paid')
+      desc.includes('বকেয়া শোধ') ||
+      desc.includes('due paid') ||
+      desc.includes('due settled')
     );
   });
 
   let oldDueList = [];
-  if (duePayments.length > 0) {
-    oldDueList = duePayments.map((p) => {
-      const amt = Number(p.amount ?? p.paid_amount ?? 0);
-      const method = p.payment_method || 'cash';
+  if (rawDuePayments.length > 0) {
+    oldDueList = rawDuePayments.map((p) => {
+      const amt = Number(p.amount ?? p.paid_amount ?? p.settled_amount ?? 0);
+      const method = p.payment_method || p.mode || 'cash';
       return {
         customer_name: p.customer_name || p.metadata?.customer_name || 'কাস্টমার',
+        customer_phone: p.customer_phone || p.metadata?.customer_phone || '',
         amount: amt,
         payment_method: method,
         is_cash: isCashMethod(method),
@@ -231,24 +259,32 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       };
     });
   } else if (dueSettlementLogs.length > 0) {
-    oldDueList = dueSettlementLogs.map((l) => {
+    const seenLogIds = new Set();
+    for (const l of dueSettlementLogs) {
+      const uniqueKey = `${l.id || ''}-${l.description || ''}`;
+      if (seenLogIds.has(uniqueKey)) continue;
+      seenLogIds.add(uniqueKey);
+
       const meta = l.metadata || {};
+      const descText = String(l.description || l.details || '');
       let amt = Number(meta.paid_amount ?? meta.amount ?? meta.settled_amount ?? 0);
-      if (amt <= 0 && l.description) {
-        const match = String(l.description).match(/₹\s*(\d+(?:\.\d+)?)/);
+      if (amt <= 0 && descText) {
+        const match = descText.match(/(?:₹|rs\.?|টাকা)?\s*(\d+(?:\.\d+)?)\s*(?:₹|টাকা)?/i);
         if (match) amt = Number(match[1]);
       }
-      const method = meta.payment_method || (String(l.description || '').toLowerCase().includes('upi') ? 'upi' : 'cash');
-      return {
+      const method =
+        meta.payment_method ||
+        (descText.toLowerCase().includes('upi') ? 'upi' : 'cash');
+      oldDueList.push({
         customer_name: meta.customer_name || 'কাস্টমার',
         amount: amt,
         payment_method: method,
         is_cash: isCashMethod(method),
         collected_by: l.user_id || meta.created_by || null,
-        description: l.description,
+        description: descText,
         time: l.created_at,
-      };
-    });
+      });
+    }
   }
 
   const oldDueCashCollected = oldDueList
@@ -319,7 +355,6 @@ export default function AiAssistant() {
       const fromIso = `${fromDate}T00:00:00`;
       const toIso = `${toDate}T23:59:59.999`;
 
-      // স্টাফদের নাম ম্যাপ করার জন্য সম্ভাব্য সব প্রোফাইল/ইউজার টেবিল চেক করা
       const [
         { data: rangeBills, error: rangeBillsErr },
         { data: allDueBills, error: dueErr },
@@ -337,7 +372,7 @@ export default function AiAssistant() {
           .lte('created_at', toIso),
         supabase
           .from('bills')
-          .select('id, customer_name, due_amount, bill_number, created_at')
+          .select('*')
           .gt('due_amount', 0),
         supabase
           .from('parts')
@@ -393,6 +428,40 @@ export default function AiAssistant() {
         return id ? `Staff (${String(id).slice(0, 6)})` : 'Unknown';
       };
 
+      // ৩. যদি due_payments বা logs না পাওয়া যায়, তবে পুরনো বিলের updated_at আজকে কি না তা ব্যাকআপ হিসেবে দেখা
+      let finalDueSummary = summary.old_due_collections;
+      if (finalDueSummary.count === 0) {
+        const { data: updatedOldBills } = await supabase
+          .from('bills')
+          .select('*')
+          .lt('created_at', fromIso)
+          .gte('updated_at', fromIso)
+          .lte('updated_at', toIso);
+
+        const settledFromBills = (updatedOldBills || []).filter(
+          (b) => Number(b.paid_amount || 0) > 0
+        );
+        if (settledFromBills.length > 0) {
+          const fallbackRecords = settledFromBills.map((b) => ({
+            customer_name: b.customer_name || 'কাস্টমার',
+            bill_number: b.bill_number,
+            total_paid_on_bill: Number(b.paid_amount || 0),
+            remaining_due: Number(b.due_amount || 0),
+            note: 'পুরনো বিলটি আজ আপডেট/শোধ হয়েছে',
+          }));
+          finalDueSummary = {
+            count: fallbackRecords.length,
+            total_collected: 0,
+            cash_collected: 0,
+            records: fallbackRecords,
+          };
+          setOpsSummary((prev) => ({
+            ...prev,
+            old_due_collections: finalDueSummary,
+          }));
+        }
+      }
+
       const bills = rangeBills || [];
       const billMap = new Map(bills.map((b) => [b.id, b]));
 
@@ -416,7 +485,7 @@ export default function AiAssistant() {
         .reduce((s, b) => s + Number(b.paid_amount || 0), 0);
 
       const oldDueCashCollected = Number(
-        summary?.old_due_collections?.cash_collected || 0
+        finalDueSummary?.cash_collected || 0
       );
       const totalCashCollection = Number(
         (newBillCashTotal + oldDueCashCollected).toFixed(2)
@@ -561,7 +630,6 @@ export default function AiAssistant() {
         (salesTotal - totalCashCollection).toFixed(2)
       );
 
-      // প্রতিটি বিলের সংক্ষিপ্ত তালিকা যাতে কোনো ওভারপেমেন্ট/ভুল এন্ট্রি থাকলে AI ধরে দিতে পারে
       const billsBreakdown = bills.map((b) => ({
         bill_number: b.bill_number,
         staff_name: resolveStaffName(b.created_by, b.created_by_name || b.staff_name),
@@ -571,6 +639,11 @@ export default function AiAssistant() {
         due_amount: Number(b.due_amount || 0),
         overpaid_extra: Math.max(0, Number(b.paid_amount || 0) - Number(b.total_amount || 0)),
       }));
+
+      const updatedSummary = {
+        ...summary,
+        old_due_collections: finalDueSummary,
+      };
 
       const computedReport = {
         from_date: fromDate,
@@ -621,7 +694,7 @@ export default function AiAssistant() {
       };
 
       setReport(computedReport);
-      return { report: computedReport, summary };
+      return { report: computedReport, summary: updatedSummary };
     } catch (err) {
       setError(err?.message || 'রিপোর্ট ডেটা আনা যায়নি।');
       return null;
