@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies and Capacitor plugins
         run: |
           npm ci
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor-community/contacts
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor-community/contacts@7
 
       - name: Build web app
         env:
