@@ -298,3 +298,11 @@ export function BarcodePdfModal({ parts = [], onClose }) {
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
             >
               <FileDown className="h-4 w-4" />
+              {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
+
+
+
+
+
+);
+}
