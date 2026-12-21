@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import { jsPDF } from 'jspdf';
-import { Capacitor } from '@capacitor/core';
-import { Filesystem, Directory } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
 import { FileDown, X } from 'lucide-react';
 
 function createMiniBarcodeDataUrl(codeValue, labelText, priceText) {
@@ -56,29 +53,58 @@ function docToBase64(doc) {
 }
 
 async function savePdfDirect(doc, fileName) {
-  // ১. Android/iOS Native APK (Capacitor)-এর জন্য
-  if (Capacitor.isNativePlatform()) {
-    const base64Data = docToBase64(doc);
-    const savedFile = await Filesystem.writeFile({
-      path: fileName,
-      data: base64Data,
-      directory: Directory.Documents,
-    });
+  const cap = window.Capacitor;
+  const isNative = Boolean(
+    cap &&
+      ((typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
+        cap.isNative)
+  );
 
-    try {
-      await Share.share({
-        title: 'Parts Barcode PDF',
-        text: 'Chakraborty Bike Parts Barcode Labels',
-        url: savedFile.uri,
-        dialogTitle: 'PDF সেভ বা প্রিন্ট করুন',
+  // ১. Android/iOS Native APK (Capacitor)-এর জন্য (কোনো static import ছাড়াই)
+  if (isNative) {
+    const base64Data = docToBase64(doc);
+    const fsPlugin = cap?.Plugins?.Filesystem;
+    const sharePlugin = cap?.Plugins?.Share;
+
+    if (fsPlugin && typeof fsPlugin.writeFile === 'function') {
+      const savedFile = await fsPlugin.writeFile({
+        path: fileName,
+        data: base64Data,
+        directory: 'DOCUMENTS',
       });
-    } catch {
-      // ইউজার শেয়ার পপ-আপ বন্ধ করলেও ফাইল ইতিমধ্যেই Documents-এ সেভ হয়ে গেছে
+
+      if (sharePlugin && typeof sharePlugin.share === 'function') {
+        try {
+          await sharePlugin.share({
+            title: 'Parts Barcode PDF',
+            text: 'Chakraborty Bike Parts Barcode Labels',
+            url: savedFile.uri,
+            dialogTitle: 'PDF সেভ বা প্রিন্ট করুন',
+          });
+        } catch {
+          // ইউজার শেয়ার পপ-আপ বন্ধ করলেও ফাইল Documents-এ সেভ হয়ে গেছে
+        }
+      }
+      return 'capacitor-documents';
     }
-    return 'capacitor-documents';
   }
 
-  // ২. ওয়েব ব্রাউজারে সরাসরি ডাউনলোড
+  // ২. মোবাইলের Web Share API সাপোর্ট থাকলে
+  try {
+    const pdfBlob = doc.output('blob');
+    const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      await navigator.share({
+        files: [pdfFile],
+        title: 'Parts Barcode PDF',
+      });
+      return 'web-share';
+    }
+  } catch {
+    // ফলব্যাক হিসেবে ব্রাউজার ডাউনলোডে যাবে
+  }
+
+  // ৩. ওয়েব ব্রাউজারে সরাসরি ডাউনলোড
   try {
     doc.save(fileName);
     return 'browser-save';
@@ -272,11 +298,3 @@ export function BarcodePdfModal({ parts = [], onClose }) {
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
             >
               <FileDown className="h-4 w-4" />
-              {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
