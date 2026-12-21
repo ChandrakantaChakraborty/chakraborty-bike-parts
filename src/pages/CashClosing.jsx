@@ -49,6 +49,26 @@ function isUpiPayment(method) {
   );
 }
 
+function getClosingFinalAmount(row) {
+  if (!row) return null;
+  if (row.closing_cash !== null && row.closing_cash !== undefined) {
+    return Number(row.closing_cash);
+  }
+  if (row.final_cash !== null && row.final_cash !== undefined) {
+    return Number(row.final_cash);
+  }
+  return null;
+}
+
+function isMissingColumnError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('schema cache') ||
+    msg.includes('does not exist') ||
+    msg.includes('column')
+  );
+}
+
 export default function CashClosing() {
   const { profile, isOwner } = useAuth();
   const rawRole = String(profile?.role || '').toLowerCase();
@@ -68,9 +88,8 @@ export default function CashClosing() {
   const [drawerMode, setDrawerMode] = useState('separate');
   const [modeSaving, setModeSaving] = useState(false);
 
-  // Owner password modal for Drawer Mode & Locked Entry Override
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authPurpose, setAuthPurpose] = useState(null); // 'DRAWER_MODE' | 'UNLOCK_CLOSING'
+  const [authPurpose, setAuthPurpose] = useState(null);
   const [ownerPasswordInput, setOwnerPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authChecking, setAuthChecking] = useState(false);
@@ -82,17 +101,15 @@ export default function CashClosing() {
   const [finalCashInput, setFinalCashInput] = useState('');
   const [ownerOverrideUnlocked, setOwnerOverrideUnlocked] = useState(false);
 
-  // Cash calculation components (strictly cash only; UPI & new Due excluded)
   const [cashBillsTotal, setCashBillsTotal] = useState(0);
   const [cashDueReceivedTotal, setCashDueReceivedTotal] = useState(0);
   const [cashExpenseTotal, setCashExpenseTotal] = useState(0);
   const [upiTotal, setUpiTotal] = useState(0);
   const [dueTotal, setDueTotal] = useState(0);
 
-  // Owner master list & Staff personal read-only history
   const [allClosingsForDate, setAllClosingsForDate] = useState([]);
   const [myHistoryRows, setMyHistoryRows] = useState([]);
-  const [activeTab, setActiveTab] = useState('CLOSING'); // 'CLOSING' | 'HISTORY' | 'MASTER'
+  const [activeTab, setActiveTab] = useState('CLOSING');
 
   const [loading, setLoading] = useState(true);
   const [savingOpening, setSavingOpening] = useState(false);
@@ -100,27 +117,77 @@ export default function CashClosing() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const savedFinalAmt = getClosingFinalAmount(closingRow);
   const isSubmitted = Boolean(
     closingRow &&
       (closingRow.status === 'submitted' ||
         closingRow.status === 'closed' ||
         closingRow.closed_at ||
-        (closingRow.closing_cash !== null &&
-          closingRow.closing_cash !== undefined))
+        savedFinalAmt !== null)
   );
 
-  // একবার সাবমিট হলে স্থায়ী লক; শুধু Owner পাসওয়ার্ড দিয়ে Unlock করলে এডিট করা যাবে
   const finalLocked =
     !isToday || (isSubmitted && !(isStrictOwner && ownerOverrideUnlocked));
 
   const canViewSummary = isSubmitted || (!isToday && Boolean(closingRow));
+
+  const writeClosingRecord = useCallback(
+    async (existingId, payload) => {
+      const candidates = [
+        payload,
+        // Drop optional columns if schema cache doesn't have them
+        (() => {
+          const {
+            expected_cash: _e,
+            closed_at: _c,
+            opening_locked: _o,
+            drawer_mode: _d,
+            user_name: _u,
+            ...rest
+          } = payload;
+          return rest;
+        })(),
+        // Minimal safe payload
+        {
+          [dateColName]: payload[dateColName],
+          user_id: payload.user_id,
+          opening_cash: payload.opening_cash,
+          system_expected_cash: payload.system_expected_cash,
+          ...(payload.closing_cash !== undefined
+            ? { closing_cash: payload.closing_cash }
+            : {}),
+          ...(payload.final_cash !== undefined
+            ? { final_cash: payload.final_cash }
+            : {}),
+          status: payload.status,
+        },
+      ];
+
+      let lastErr = null;
+      for (const candidate of candidates) {
+        const res = existingId
+          ? await supabase
+              .from('cash_closings')
+              .update(candidate)
+              .eq('id', existingId)
+          : await supabase.from('cash_closings').insert([candidate]);
+
+        if (!res.error) return;
+        lastErr = res.error;
+        if (!isMissingColumnError(res.error)) {
+          throw res.error;
+        }
+      }
+      throw lastErr;
+    },
+    [dateColName]
+  );
 
   const computeCashBreakdownForDate = useCallback(
     async (dateVal, activeMode, accountId) => {
       const fromIso = `${dateVal}T00:00:00`;
       const toIso = `${dateVal}T23:59:59.999`;
 
-      // 1. Bills (Cash sales vs UPI vs new Due)
       let billsQuery = supabase
         .from('bills')
         .select('payment_method, paid_amount, due_amount, created_by')
@@ -149,7 +216,6 @@ export default function CashClosing() {
         dueSum += due;
       }
 
-      // 2. Old Due Received (strictly cash only; UPI due payments excluded)
       let cashDueReceived = 0;
       try {
         const { data: dueRows, error: dueErr } = await supabase
@@ -178,7 +244,6 @@ export default function CashClosing() {
         // Optional table fallback
       }
 
-      // 3. Cash Expenses (strictly cash only)
       let cashExpense = 0;
       try {
         const { data: expRows, error: expErr } = await supabase
@@ -260,8 +325,7 @@ export default function CashClosing() {
               : mine || rows[0] || null;
           return { row: chosen, allRows: rows, colName: col };
         }
-        const msg = String(qErr.message || '').toLowerCase();
-        if (!msg.includes('does not exist') && !msg.includes('schema cache')) {
+        if (!isMissingColumnError(qErr)) {
           throw qErr;
         }
       }
@@ -334,12 +398,8 @@ export default function CashClosing() {
         const openVal = Number(current.opening_cash ?? 0);
         setOpeningCashInput(String(openVal));
         setOpeningLocked(openVal > 0 || Boolean(current.opening_locked));
-        const savedActual = current.closing_cash ?? current.actual_cash;
-        if (savedActual !== null && savedActual !== undefined) {
-          setFinalCashInput(String(savedActual));
-        } else {
-          setFinalCashInput('');
-        }
+        const savedFinal = getClosingFinalAmount(current);
+        setFinalCashInput(savedFinal !== null ? String(savedFinal) : '');
       } else {
         setOpeningCashInput('');
         setOpeningLocked(false);
@@ -523,33 +583,19 @@ export default function CashClosing() {
     setMessage('');
 
     try {
-      // NOT NULL constraints safe defaults on initial opening save
       const payload = {
         [dateColName]: todayIso,
         user_id: profile?.id,
         user_name: currentUserName,
         opening_cash: amt,
-        opening_locked: true,
         system_expected_cash: amt,
         expected_cash: amt,
-        actual_cash: 0,
-        difference: 0,
+        opening_locked: true,
         drawer_mode: drawerMode,
         status: 'open',
       };
 
-      if (closingRow?.id) {
-        const { error: updErr } = await supabase
-          .from('cash_closings')
-          .update(payload)
-          .eq('id', closingRow.id);
-        if (updErr) throw updErr;
-      } else {
-        const { error: insErr } = await supabase
-          .from('cash_closings')
-          .insert([payload]);
-        if (insErr) throw insErr;
-      }
+      await writeClosingRecord(closingRow?.id || null, payload);
 
       await recordActivityLog({
         userId: profile?.id,
@@ -615,39 +661,28 @@ export default function CashClosing() {
       const diff = Number((counted - computedExpected).toFixed(2));
       const wasOverride = isSubmitted && isStrictOwner && ownerOverrideUnlocked;
 
+      const hasFinalCashCol =
+        closingRow &&
+        Object.prototype.hasOwnProperty.call(closingRow, 'final_cash') &&
+        !Object.prototype.hasOwnProperty.call(closingRow, 'closing_cash');
+
       const payload = {
         [dateColName]: todayIso,
         user_id: ownerRowId,
         user_name: accountName,
         opening_cash: openAmt,
         opening_locked: true,
-        cash_sales: breakdown.cashSales,
-        cash_due_received: breakdown.cashDueReceived,
-        cash_expense: breakdown.cashExpense,
-        closing_cash: counted,
-        actual_cash: counted,
+        ...(hasFinalCashCol
+          ? { final_cash: counted }
+          : { closing_cash: counted }),
         system_expected_cash: computedExpected,
         expected_cash: computedExpected,
-        difference: diff,
-        upi_total: breakdown.upiSum,
-        due_total: breakdown.dueSum,
         drawer_mode: drawerMode,
         status: 'submitted',
         closed_at: new Date().toISOString(),
       };
 
-      if (closingRow?.id) {
-        const { error: updErr } = await supabase
-          .from('cash_closings')
-          .update(payload)
-          .eq('id', closingRow.id);
-        if (updErr) throw updErr;
-      } else {
-        const { error: insErr } = await supabase
-          .from('cash_closings')
-          .insert([payload]);
-        if (insErr) throw insErr;
-      }
+      await writeClosingRecord(closingRow?.id || null, payload);
 
       await recordActivityLog({
         userId: profile?.id,
@@ -671,10 +706,7 @@ export default function CashClosing() {
           cash_due_received: breakdown.cashDueReceived,
           cash_expense: breakdown.cashExpense,
           system_expected_cash: computedExpected,
-          expected_cash: computedExpected,
           closing_cash: counted,
-          actual_cash: counted,
-          difference: diff,
           upi_excluded: breakdown.upiSum,
           due_excluded: breakdown.dueSum,
         },
@@ -702,20 +734,8 @@ export default function CashClosing() {
   const displayedOpening = Number(
     closingRow?.opening_cash ?? openingCashInput ?? 0
   );
-  const displayedCashSales =
-    !isToday && closingRow?.cash_sales !== undefined
-      ? Number(closingRow.cash_sales || 0)
-      : cashBillsTotal;
-  const displayedCashDueReceived =
-    !isToday && closingRow?.cash_due_received !== undefined
-      ? Number(closingRow.cash_due_received || 0)
-      : cashDueReceivedTotal;
-  const displayedCashExpense =
-    !isToday && closingRow?.cash_expense !== undefined
-      ? Number(closingRow.cash_expense || 0)
-      : cashExpenseTotal;
   const displayedActualCash = Number(
-    closingRow?.closing_cash ?? closingRow?.actual_cash ?? finalCashInput ?? 0
+    savedFinalAmt ?? finalCashInput ?? 0
   );
   const diffAfterSubmit = Number(
     (displayedActualCash - expectedCash).toFixed(2)
@@ -723,7 +743,6 @@ export default function CashClosing() {
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Top Drawer Mode & Date Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
           <Users className="h-4 w-4 text-blue-600" />
@@ -768,7 +787,6 @@ export default function CashClosing() {
         </div>
       </div>
 
-      {/* Tabs: Closing / My History (Read-only) / Owner Master Chart */}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -810,7 +828,6 @@ export default function CashClosing() {
         )}
       </div>
 
-      {/* Owner Password Verification Modal */}
       {authModalOpen && isStrictOwner && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <form
@@ -923,7 +940,7 @@ export default function CashClosing() {
                 </tr>
               ) : (
                 myHistoryRows.map((row) => {
-                  const actualVal = row.closing_cash ?? row.actual_cash;
+                  const actualVal = getClosingFinalAmount(row);
                   return (
                     <tr key={row.id} className="border-b border-slate-100">
                       <td className="px-3 py-2 font-semibold text-slate-900">
@@ -939,7 +956,7 @@ export default function CashClosing() {
                         ₹{formatMoney(row.opening_cash)}
                       </td>
                       <td className="px-3 py-2 font-bold text-slate-900">
-                        {actualVal !== null && actualVal !== undefined
+                        {actualVal !== null
                           ? `₹${formatMoney(actualVal)}`
                           : '—'}
                       </td>
@@ -964,23 +981,17 @@ export default function CashClosing() {
           ) : (
             allClosingsForDate.map((row) => {
               const rOpen = Number(row.opening_cash || 0);
-              const rSales = Number(row.cash_sales ?? cashBillsTotal ?? 0);
-              const rDueRec = Number(
-                row.cash_due_received ?? cashDueReceivedTotal ?? 0
-              );
-              const rExp = Number(row.cash_expense ?? cashExpenseTotal ?? 0);
               const rExpected = Number(
-                row.system_expected_cash ??
-                  row.expected_cash ??
-                  rOpen + rSales + rDueRec - rExp
+                row.system_expected_cash ?? row.expected_cash ?? rOpen
               );
-              const rawActual = row.closing_cash ?? row.actual_cash;
+              const rawActual = getClosingFinalAmount(row);
               const rActual = Number(rawActual || 0);
               const rDiff = Number((rActual - rExpected).toFixed(2));
               const isRowSubmitted =
                 row.status === 'submitted' ||
                 row.status === 'closed' ||
-                Boolean(row.closed_at);
+                Boolean(row.closed_at) ||
+                rawActual !== null;
 
               return (
                 <div
@@ -1033,7 +1044,7 @@ export default function CashClosing() {
                         (+) আজকের নগদ বিক্রি:
                       </span>
                       <p className="font-bold text-blue-700">
-                        ₹{formatMoney(rSales)}
+                        ₹{formatMoney(cashBillsTotal)}
                       </p>
                     </div>
                     <div className="rounded-lg bg-slate-50 p-2.5">
@@ -1041,7 +1052,7 @@ export default function CashClosing() {
                         (+) আজকের বাকি আদায়:
                       </span>
                       <p className="font-bold text-emerald-700">
-                        ₹{formatMoney(rDueRec)}
+                        ₹{formatMoney(cashDueReceivedTotal)}
                       </p>
                     </div>
                     <div className="rounded-lg bg-slate-50 p-2.5">
@@ -1049,7 +1060,7 @@ export default function CashClosing() {
                         (-) আজকের নগদ খরচ:
                       </span>
                       <p className="font-bold text-amber-700">
-                        ₹{formatMoney(rExp)}
+                        ₹{formatMoney(cashExpenseTotal)}
                       </p>
                     </div>
                     <div className="rounded-lg bg-slate-50 p-2.5">
@@ -1076,7 +1087,6 @@ export default function CashClosing() {
         </div>
       ) : (
         <>
-          {/* Blind cash count rule: Staff sees summary ONLY after submit */}
           {canViewSummary && isStrictOwner && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="mb-2 flex items-center justify-between">
@@ -1111,19 +1121,19 @@ export default function CashClosing() {
                 <div className="rounded-lg bg-slate-50 p-2.5">
                   <span className="text-slate-500">(+) আজকের নগদ বিক্রি</span>
                   <p className="text-sm font-bold text-blue-700">
-                    ₹{formatMoney(displayedCashSales)}
+                    ₹{formatMoney(cashBillsTotal)}
                   </p>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-2.5">
                   <span className="text-slate-500">(+) আজকের বাকি আদায়</span>
                   <p className="text-sm font-bold text-emerald-700">
-                    ₹{formatMoney(displayedCashDueReceived)}
+                    ₹{formatMoney(cashDueReceivedTotal)}
                   </p>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-2.5">
                   <span className="text-slate-500">(-) আজকের নগদ খরচ</span>
                   <p className="text-sm font-bold text-amber-700">
-                    ₹{formatMoney(displayedCashExpense)}
+                    ₹{formatMoney(cashExpenseTotal)}
                   </p>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-2.5">
@@ -1146,7 +1156,6 @@ export default function CashClosing() {
             </div>
           )}
 
-          {/* Step 1: Opening Cash */}
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
@@ -1184,7 +1193,6 @@ export default function CashClosing() {
             </div>
           </div>
 
-          {/* Step 2: Final Cash */}
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">
