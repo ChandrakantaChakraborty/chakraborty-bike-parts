@@ -24,18 +24,21 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install dependencies and build web app
+      - name: Install dependencies and Capacitor plugins
+        run: |
+          npm ci
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor-community/contacts
+
+      - name: Build web app
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
         run: |
-          npm ci
           npm run build
 
       - name: Setup Capacitor Android
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap init "Chakraborty Bike Parts" "com.cktech.chakrabortybikeparts" --web-dir dist
           npx cap add android
           npx cap sync android
@@ -55,7 +58,7 @@ jobs:
             done
           fi
 
-      - name: Enable Camera permission in AndroidManifest
+      - name: Enable Camera, Contacts and Storage permissions in AndroidManifest
         run: |
           python3 - <<'EOF'
           from pathlib import Path
@@ -64,9 +67,11 @@ jobs:
               text = manifest_path.read_text(encoding="utf-8")
               perms = (
                   '    <uses-permission android:name="android.permission.CAMERA" />\n'
+                  '    <uses-permission android:name="android.permission.READ_CONTACTS" />\n'
+                  '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n'
                   '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n\n'
               )
-              if "android.permission.CAMERA" not in text and "<application" in text:
+              if "android.permission.READ_CONTACTS" not in text and "<application" in text:
                   text = text.replace("<application", perms + "    <application", 1)
                   manifest_path.write_text(text, encoding="utf-8")
           EOF
