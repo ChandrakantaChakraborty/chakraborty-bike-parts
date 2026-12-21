@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import { jsPDF } from 'jspdf';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { FileDown, X } from 'lucide-react';
 
 function createMiniBarcodeDataUrl(codeValue, labelText, priceText) {
@@ -52,13 +55,27 @@ function docToBase64(doc) {
   return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
 }
 
-function savePdfDirect(doc, fileName) {
-  // ১. APK-এর ভেতরের native bridge থাকলে সরাসরি Downloads-এ সেভ
-  const bridge = window.CkPdfBridge;
-  if (bridge && typeof bridge.savePdfBase64 === 'function') {
+async function savePdfDirect(doc, fileName) {
+  // ১. Android/iOS Native APK (Capacitor)-এর জন্য
+  if (Capacitor.isNativePlatform()) {
     const base64Data = docToBase64(doc);
-    bridge.savePdfBase64(fileName, base64Data);
-    return 'android-downloads';
+    const savedFile = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory: Directory.Documents,
+    });
+
+    try {
+      await Share.share({
+        title: 'Parts Barcode PDF',
+        text: 'Chakraborty Bike Parts Barcode Labels',
+        url: savedFile.uri,
+        dialogTitle: 'PDF সেভ বা প্রিন্ট করুন',
+      });
+    } catch {
+      // ইউজার শেয়ার পপ-আপ বন্ধ করলেও ফাইল ইতিমধ্যেই Documents-এ সেভ হয়ে গেছে
+    }
+    return 'capacitor-documents';
   }
 
   // ২. ওয়েব ব্রাউজারে সরাসরি ডাউনলোড
@@ -97,7 +114,7 @@ export function BarcodePdfModal({ parts = [], onClose }) {
     setCounts((prev) => ({ ...prev, [partId]: clean }));
   };
 
-  const handleGeneratePdf = () => {
+  const handleGeneratePdf = async () => {
     const selectedItems = [];
     for (const part of parts) {
       const qty = parseInt(counts[part.id] || '0', 10);
@@ -171,12 +188,14 @@ export function BarcodePdfModal({ parts = [], onClose }) {
       });
 
       const fileName = `mini-parts-barcodes-${Date.now()}.pdf`;
-      const mode = savePdfDirect(doc, fileName);
-      if (mode === 'android-downloads') {
-        setStatusNote(`ফোনের Downloads ফোল্ডারে সেভ হয়েছে: ${fileName}`);
+      const mode = await savePdfDirect(doc, fileName);
+      if (mode === 'capacitor-documents') {
+        setStatusNote(`ফোনের Documents ফোল্ডারে সেভ হয়েছে: ${fileName}`);
       } else {
         setStatusNote('PDF ডাউনলোড শুরু হয়েছে।');
       }
+    } catch (err) {
+      setStatusNote(`সমস্যা হয়েছে: ${err?.message || 'PDF সেভ করা যায়নি'}`);
     } finally {
       setGenerating(false);
     }
