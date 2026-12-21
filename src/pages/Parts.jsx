@@ -213,7 +213,7 @@ export default function Parts() {
       supabase.from('parts').select('*').order('created_at', { ascending: false }),
       supabase
         .from('stock_orders')
-        .select('*, parts(name, part_name, bike_model, brand, stock_qty, current_stock)')
+        .select('*, parts(name, part_name, bike_model, brand, stock_qty, current_stock, cost_price, purchase_price)')
         .in('status', ['wishlist', 'to_order', 'pending'])
         .order('created_at', { ascending: false }),
       supabase
@@ -240,6 +240,7 @@ export default function Parts() {
       ordersRes.data.forEach((row) => {
         const partName = row.parts?.part_name || row.parts?.name || 'Unknown Part';
         const bikeModel = row.parts?.bike_model || 'Universal';
+        const unitCost = Number(row.parts?.cost_price ?? row.parts?.purchase_price ?? 0);
         const isWishlistRow =
           row.status === 'wishlist' ||
           row.status === 'to_order' ||
@@ -253,6 +254,7 @@ export default function Parts() {
             partId: row.part_id,
             name: partName,
             bikeModel,
+            unitCost,
             createdAt: row.created_at,
           });
         } else if (row.status === 'pending') {
@@ -264,6 +266,7 @@ export default function Parts() {
             partId: row.part_id,
             name: partName,
             bikeModel,
+            unitCost,
             orderedQty,
             receivedQty,
             remainingQty,
@@ -547,8 +550,9 @@ export default function Parts() {
       return;
     }
 
+    const unitCost = Number(part.displayCost ?? part.cost_price ?? part.purchase_price ?? 0);
     setToOrderList((prev) => [
-      { orderId: res.data.id, partId: part.id, name: part.displayName, bikeModel: part.displayModel, createdAt: res.data.created_at },
+      { orderId: res.data.id, partId: part.id, name: part.displayName, bikeModel: part.displayModel, unitCost, createdAt: res.data.created_at },
       ...prev,
     ]);
     setMessage(`"${part.displayName}" অর্ডার দিতে হবে লিস্টে যোগ হয়েছে।`);
@@ -572,10 +576,11 @@ export default function Parts() {
       .eq('id', item.orderId);
     if (updErr) return setError(updErr.message);
 
+    const unitCost = Number(liveCostByPartId[item.partId] ?? item.unitCost ?? 0);
     setToOrderList((prev) => prev.filter((x) => x.orderId !== item.orderId));
     setToOrderQtyMap((prev) => ({ ...prev, [item.orderId]: '' }));
     setPendingOrders((prev) => [
-      { orderId: item.orderId, partId: item.partId, name: item.name, bikeModel: item.bikeModel, orderedQty: qty, receivedQty: 0, remainingQty: qty, createdAt: new Date().toISOString() },
+      { orderId: item.orderId, partId: item.partId, name: item.name, bikeModel: item.bikeModel, unitCost, orderedQty: qty, receivedQty: 0, remainingQty: qty, createdAt: new Date().toISOString() },
       ...prev,
     ]);
     setReceiveQtyMap((prev) => ({ ...prev, [item.orderId]: String(qty) }));
@@ -597,8 +602,9 @@ export default function Parts() {
     if (orderErr) return setError(orderErr.message);
 
     const partLabel = part.name || part.part_name || 'Part';
+    const unitCost = Number(part.displayCost ?? part.cost_price ?? part.purchase_price ?? 0);
     setPendingOrders((prev) => [
-      { orderId: data.id, partId: part.id, name: partLabel, bikeModel: part.bike_model || 'Universal', orderedQty: qty, receivedQty: 0, remainingQty: qty, createdAt: data.created_at },
+      { orderId: data.id, partId: part.id, name: partLabel, bikeModel: part.bike_model || 'Universal', unitCost, orderedQty: qty, receivedQty: 0, remainingQty: qty, createdAt: data.created_at },
       ...prev,
     ]);
     setReceiveQtyMap((prev) => ({ ...prev, [data.id]: String(qty) }));
@@ -761,6 +767,21 @@ export default function Parts() {
     return map;
   }, [normalizedParts]);
 
+  const liveCostByPartId = useMemo(() => {
+    const map = {};
+    normalizedParts.forEach((p) => { map[p.id] = p.displayCost; });
+    return map;
+  }, [normalizedParts]);
+
+  const grandTotalCost = useMemo(
+    () =>
+      pendingOrders.reduce((sum, orderItem) => {
+        const unitCost = Number(liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0);
+        return sum + unitCost * Number(orderItem.orderedQty || 0);
+      }, 0),
+    [pendingOrders, liveCostByPartId]
+  );
+
   const uniqueBikeModels = useMemo(() => {
     const map = new Map();
     normalizedParts.forEach((p) => {
@@ -795,7 +816,7 @@ export default function Parts() {
     if (sortBy === 'alpha') sorted.sort((a, b) => a.displayName.localeCompare(b.displayName));
     else if (sortBy === 'model') sorted.sort((a, b) => a.displayModel.localeCompare(b.displayModel) || a.displayName.localeCompare(b.displayName));
     else if (sortBy === 'category') sorted.sort((a, b) => a.displayCategory.localeCompare(b.displayCategory) || a.displayName.localeCompare(b.displayName));
-    else if (sortBy === 'low_first') sorted.sort((a, b) => a.displayStock - b.displayStock);
+    else if (sortBy === 'low_first') sorted.sort((a, b) => a.displayStock - a.displayStock);
     return sorted;
   }, [normalizedParts, onlyLowStock, selectedModelFilter, search, sortBy]);
 
@@ -862,6 +883,7 @@ export default function Parts() {
             ) : (
               toOrderList.map((item) => {
                 const liveStock = liveStockByPartId[item.partId] ?? 0;
+                const unitCost = Number(liveCostByPartId[item.partId] ?? item.unitCost ?? 0);
                 return (
                   <div key={item.orderId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5">
                     <div>
@@ -870,6 +892,7 @@ export default function Parts() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       <input type="number" min="1" placeholder="কত পিস?" value={toOrderQtyMap[item.orderId] ?? ''} onChange={(e) => setToOrderQtyMap((prev) => ({ ...prev, [item.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
+                      <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">মোট: ₹{Math.round(unitCost * Number(toOrderQtyMap[item.orderId] || 0))}</span>
                       <button type="button" onClick={() => handleMoveWishlistToOrder(item)} className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
                       <button type="button" onClick={() => handleRemoveFromToOrderList(item)} className="rounded-lg border border-slate-300 p-1.5 text-slate-500"><X className="h-3.5 w-3.5" /></button>
                     </div>
@@ -883,28 +906,32 @@ export default function Parts() {
         {showPendingSection && (
           <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-950">
                 <PackageCheck className="h-4 w-4 text-amber-700" />
-                <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
+                <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
+                <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">সব মিলিয়ে মোট: ₹{Math.round(grandTotalCost)}</span>
               </div>
               <button type="button" onClick={() => setShowPendingSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4" /></button>
             </div>
             {pendingOrders.length === 0 ? (
               <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">কোনো পেন্ডিং অর্ডার নেই।</p>
             ) : (
-              pendingOrders.map((orderItem) => (
-                <div key={orderItem.orderId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">{orderItem.name}</p>
-                    <p className="text-xs text-slate-600">মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> • <span className="font-bold text-amber-800">বাকি: {orderItem.remainingQty}</span></p>
+              pendingOrders.map((orderItem) => {
+                const unitCost = Number(liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0);
+                return (
+                  <div key={orderItem.orderId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{orderItem.name}</p>
+                      <p className="text-xs text-slate-600">মোট অর্ডার: <strong>{orderItem.orderedQty}</strong> • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> • <span className="font-bold text-amber-800">বাকি: {orderItem.remainingQty}</span> • মোট দাম: ₹{Math.round(unitCost * Number(orderItem.orderedQty || 0))}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input type="number" min="1" value={receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty} onChange={(e) => setReceiveQtyMap((prev) => ({ ...prev, [orderItem.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold" />
+                      <button type="button" onClick={() => handleConfirmReceived(orderItem)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"><CheckCircle2 className="h-3.5 w-3.5" /> মাল এসেছে</button>
+                      <button type="button" onClick={() => handleCancelOrderRow(orderItem)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"><XCircle className="h-3.5 w-3.5" /> Cancel</button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input type="number" min="1" value={receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty} onChange={(e) => setReceiveQtyMap((prev) => ({ ...prev, [orderItem.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold" />
-                    <button type="button" onClick={() => handleConfirmReceived(orderItem)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"><CheckCircle2 className="h-3.5 w-3.5" /> মাল এসেছে</button>
-                    <button type="button" onClick={() => handleCancelOrderRow(orderItem)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"><XCircle className="h-3.5 w-3.5" /> Cancel</button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -1122,6 +1149,7 @@ export default function Parts() {
                     </button>
                     <div className="flex items-center gap-2">
                       <input type="number" min="1" placeholder="অর্ডার পিস" value={orderQtyMap[part.id] ?? ''} onChange={(e) => setOrderQtyMap((prev) => ({ ...prev, [part.id]: e.target.value }))} className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
+                      <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">খরচ: ₹{Math.round(part.displayCost * Number(orderQtyMap[part.id] || 0))}</span>
                       <button type="button" onClick={() => handlePlaceOrder(part)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
                     </div>
                   </div>
