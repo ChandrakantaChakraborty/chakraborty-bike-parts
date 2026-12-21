@@ -243,7 +243,7 @@ export default function AiAssistant() {
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "হেলমেটের কেনা দাম কত?", "আজকের নিট লাভ কত?", বা "পুরো রিপোর্ট দাও"।',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজ কী কী বিক্রি হয়েছে?", "হেলমেটের কেনা দাম কত?", বা "আজকের নিট লাভ কত?"।',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -581,6 +581,8 @@ export default function AiAssistant() {
     setLoading(true);
 
     const isAuditor = tab === 'auditor';
+    const currentHistory = isAuditor ? auditorMessages : incognitoMessages;
+
     if (isAuditor) {
       setAuditorMessages((prev) => [...prev, { role: 'user', text: userText }]);
     } else {
@@ -607,20 +609,34 @@ export default function AiAssistant() {
 
         const verified = await fetchManagerReport(inferred.from, inferred.to);
 
+        const recentConversation = currentHistory
+          .slice(-6)
+          .map((m) => `${m.role === 'user' ? 'User' : 'Auditor'}: ${m.text}`)
+          .join('\n');
+
         finalPrompt = [
-          'You are a strict SQL-grounded Business Manager for Chakraborty Bike Parts.',
+          'You are a smart, helpful, SQL-grounded Business Manager for Chakraborty Bike Parts.',
           'Answer ONLY in simple, natural Bengali script (plain text, NO ** markdown bold markers).',
-          'RESPONSE STYLE RULE: Give ONLY a concise, direct answer to the user question. Do NOT dump full shop reports unless the user explicitly asks for "পুরো রিপোর্ট দাও" or a full report.',
+          'CONVERSATION & FOLLOW-UP RULES:',
+          '- Always read RECENT_CONVERSATION to understand follow-up questions like "কীভাবে?", "কী বিক্রি করে?", "কেন?", "তার দাম কত?".',
+          '- Never ask "কি বিষয়ে জানতে চাচ্ছেন?" if the answer can be explained from RECENT_CONVERSATION and VERIFIED_SQL_REPORT.',
+          '- When asked "কী কী বিক্রি হয়েছে?", "কী বিক্রি করে লাভ হলো?", or "কীভাবে?" after profit/sales, clearly list every sold item from `sold_parts_detail` with quantity sold, unit cost price, selling total, and net profit.',
+          '- Give a clear, direct, and complete answer to what the user asked without dumping unrelated sections (like customer demands or audits) unless asked or the user asks for "পুরো রিপোর্ট দাও".',
           'DATA RULES:',
           '1. Use ONLY numbers from VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY.',
-          '2. When asked about a part cost price, answer directly from sold_parts_detail / parts_cost_catalog (unit_cost_price).',
-          '3. Profit must ALWAYS be discount-adjusted net_profit_after_discount.',
-          '4. If sales_vs_cash_comparison.has_large_gap is true (or sales vs cash is asked), clearly separate new bill sales (sales_total) from cash collection (new_bill_cash_total + old_due_cash_collected).',
+          '2. When asked about a part cost price (কেনা দাম), check `sold_parts_detail` and `parts_cost_catalog` (even for partial/spelling variations like helmet/helmate) and give the exact `unit_cost_price`.',
+          '3. Profit must ALWAYS be discount-adjusted `net_profit_after_discount`.',
+          '4. If `sales_vs_cash_comparison.has_large_gap` is true (or sales vs cash is asked), clearly explain new bill sales (`sales_total`) vs cash collection (`new_bill_cash_total` + `old_due_cash_collected`).',
           '5. Waived dues are NOT cash/UPI collections.',
-          `APP_SECTIONS:\n${JSON.stringify(APP_SECTIONS_MAP)}`,
-          `VERIFIED_SQL_REPORT:\n${JSON.stringify(verified?.report || {})}`,
-          `CLEAN_OPS_SUMMARY:\n${JSON.stringify(verified?.summary || {})}`,
-          `Question: ${userText}`,
+          `APP_SECTIONS:
+${JSON.stringify(APP_SECTIONS_MAP)}`,
+          `VERIFIED_SQL_REPORT:
+${JSON.stringify(verified?.report || {})}`,
+          `CLEAN_OPS_SUMMARY:
+${JSON.stringify(verified?.summary || {})}`,
+          `RECENT_CONVERSATION:
+${recentConversation}`,
+          `Current Question: ${userText}`,
         ].join('\n\n');
       }
 
@@ -873,7 +889,7 @@ export default function AiAssistant() {
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: হেলমেটের কেনা দাম কত? বা আজকের নিট লাভ কত?'
+              ? 'যেমন: আজ কী কী বিক্রি হয়েছে? বা হেলমেটের কেনা দাম কত?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
