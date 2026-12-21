@@ -1,78 +1,95 @@
 name: Build Chakraborty Bike Parts APK
+
 on:
-workflow_dispatch:
-push:
-branches: [ main ]
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
 jobs:
-build-apk:
-runs-on: ubuntu-latest
-steps:
-- name: Checkout code
-uses: actions/checkout@v4
-- name: Setup Node.js
-uses: actions/setup-node@v4
-with:
-node-version: '20'
-cache: 'npm'
-- name: Setup Java
-uses: actions/setup-java@v5
-with:
-distribution: 'temurin'
-java-version: '21'
-- name: Install dependencies and Capacitor plugins
-run: |
-npm ci
-npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor-community/contacts
-- name: Build web app
-env:
-VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
-run: |
-npm run build
-- name: Setup Capacitor Android
-run: |
-npx cap init "Chakraborty Bike Parts" "com.cktech.chakrabortybikeparts" --web-dir dist
-npx cap add android
-npx cap sync android
-- name: Apply logo.png to Android icons
-run: |
-if [ -f logo.png ]; then
-rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
-rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-for dir in android/app/src/main/res/mipmap-*; do
-case "$dir" in
-*mipmap-anydpi-v26) continue ;;
-esac
-[ -d "$dir" ] || continue
-cp -f logo.png "$dir/ic_launcher.png"
-cp -f logo.png "$dir/ic_launcher_round.png"
-done
-fi
-- name: Enable Camera, Contacts and Storage permissions in AndroidManifest
-run: |
-python3 - <<'EOF'
-from pathlib import Path
-manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-if manifest_path.exists():
-text = manifest_path.read_text(encoding="utf-8")
-perms = (
-'    \n'
-'    \n'
-'    \n'
-'    \n\n'
-)
-if "android.permission.READ_CONTACTS" not in text and "<application" in text:
-text = text.replace("<application", perms + "    <application", 1)
-manifest_path.write_text(text, encoding="utf-8")
-EOF
-- name: Build Debug APK
-run: |
-cd android
-chmod +x gradlew
-./gradlew assembleDebug
-- name: Upload APK Artifact
-uses: actions/upload-artifact@v4
-with:
-name: chakraborty-bike-parts-debug-apk
-path: android/app/build/outputs/apk/debug/app-debug.apk
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies and Capacitor plugins
+        run: |
+          npm ci
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor-community/contacts
+
+      - name: Build web app
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
+        run: |
+          npm run build
+
+      - name: Setup Capacitor Android
+        run: |
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init "Chakraborty Bike Parts" "com.cktech.chakrabortybikeparts" --web-dir dist
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Apply logo.png to Android icons
+        run: |
+          if [ -f logo.png ]; then
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+            for dir in android/app/src/main/res/mipmap-*; do
+              case "$dir" in
+                *mipmap-anydpi-v26) continue ;;
+              esac
+              [ -d "$dir" ] || continue
+              cp -f logo.png "$dir/ic_launcher.png"
+              cp -f logo.png "$dir/ic_launcher_round.png"
+            done
+          fi
+
+      - name: Enable Camera, Contacts and Storage permissions in AndroidManifest
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest_path.exists():
+              text = manifest_path.read_text(encoding="utf-8")
+              perms = (
+                  '    <uses-permission android:name="android.permission.CAMERA" />\n'
+                  '    <uses-permission android:name="android.permission.READ_CONTACTS" />\n'
+                  '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+                  '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n'
+              )
+              if "android.permission.READ_CONTACTS" not in text and "<application" in text:
+                  text = text.replace("<application", perms + "    <application", 1)
+                  manifest_path.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chakraborty-bike-parts-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
