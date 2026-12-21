@@ -31,6 +31,35 @@ export function AppShell({ title, children }) {
     Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
   const lockActive = ownerAccess && Boolean(auditLocked);
 
+  const handleForceLogout = async () => {
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => logout?.()),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+    } catch {
+      // Ignore network or Supabase sign-out errors so local cleanup still runs.
+    }
+
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if (key.startsWith('sb-') || key.includes('supabase')) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch {
+      // Ignore storage access errors in restricted WebViews.
+    }
+
+    try {
+      sessionStorage.clear();
+    } catch {
+      // Ignore storage access errors in restricted WebViews.
+    }
+
+    window.location.replace('/login');
+  };
+
   const allNavItems = [
     { to: '/pos', label: 'POS Bill', icon: Receipt, ownerOnly: false },
     {
@@ -87,7 +116,7 @@ export function AppShell({ title, children }) {
 
             <button
               type="button"
-              onClick={logout}
+              onClick={handleForceLogout}
               className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 transition hover:bg-rose-100"
               title="Logout"
               aria-label="Logout"
@@ -119,7 +148,7 @@ export function AppShell({ title, children }) {
                   type="button"
                   disabled
                   aria-disabled="true"
-                  title="অডিট জমা না দেওয়া পর্যন্ত লকড"
+                  title="অডিট জমা না দেওয়া পর্যন্ত লকড"
                   className="flex flex-col items-center justify-center py-2 text-xs font-semibold text-slate-400 opacity-50 cursor-not-allowed"
                 >
                   <Icon className="mb-0.5 h-5 w-5" />
