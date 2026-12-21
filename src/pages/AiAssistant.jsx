@@ -122,7 +122,7 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
   const fromIso = `${fromDate}T00:00:00`;
   const toIso = `${toDate}T23:59:59.999`;
 
-  const [ordersRes, waiversRes, demandRes, duePaymentsRes] = await Promise.all([
+  const [ordersRes, waiversRes, demandRes, duePaymentsRes, dueLogsRes] = await Promise.all([
     supabase
       .from('stock_orders')
       .select('status, ordered_qty, received_qty, received_at, parts(name, part_name, stock_qty, current_stock)')
@@ -140,9 +140,16 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       .limit(20),
     supabase
       .from('due_payments')
-      .select('amount, payment_method, created_at')
+      .select('*')
       .gte('created_at', fromIso)
       .lte('created_at', toIso),
+    supabase
+      .from('activity_logs')
+      .select('*')
+      .gte('created_at', fromIso)
+      .lte('created_at', toIso)
+      .order('created_at', { ascending: false })
+      .limit(200),
   ]);
 
   const rows = ordersRes.data || [];
@@ -193,11 +200,61 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
     0
   );
 
+  // ১. due_payments এবং activity_logs দুটো থেকেই ডিউ শোধের হিসাব বের করা
   const duePayments = duePaymentsRes.data || [];
-  const oldDueCashCollected = duePayments
-    .filter((p) => isCashMethod(p.payment_method || 'cash'))
+  const logs = dueLogsRes.data || [];
+  const dueSettlementLogs = logs.filter((l) => {
+    const act = String(l.action || l.event_type || '').toLowerCase();
+    const desc = String(l.description || '').toLowerCase();
+    return (
+      act.includes('due') ||
+      act.includes('settle') ||
+      act.includes('payment') ||
+      desc.includes('ডিউ শোধ') ||
+      desc.includes('বাকি শোধ') ||
+      desc.includes('due paid')
+    );
+  });
+
+  let oldDueList = [];
+  if (duePayments.length > 0) {
+    oldDueList = duePayments.map((p) => {
+      const amt = Number(p.amount ?? p.paid_amount ?? 0);
+      const method = p.payment_method || 'cash';
+      return {
+        customer_name: p.customer_name || p.metadata?.customer_name || 'কাস্টমার',
+        amount: amt,
+        payment_method: method,
+        is_cash: isCashMethod(method),
+        collected_by: p.collected_by || p.created_by || null,
+        time: p.created_at,
+      };
+    });
+  } else if (dueSettlementLogs.length > 0) {
+    oldDueList = dueSettlementLogs.map((l) => {
+      const meta = l.metadata || {};
+      let amt = Number(meta.paid_amount ?? meta.amount ?? meta.settled_amount ?? 0);
+      if (amt <= 0 && l.description) {
+        const match = String(l.description).match(/₹\s*(\d+(?:\.\d+)?)/);
+        if (match) amt = Number(match[1]);
+      }
+      const method = meta.payment_method || (String(l.description || '').toLowerCase().includes('upi') ? 'upi' : 'cash');
+      return {
+        customer_name: meta.customer_name || 'কাস্টমার',
+        amount: amt,
+        payment_method: method,
+        is_cash: isCashMethod(method),
+        collected_by: l.user_id || meta.created_by || null,
+        description: l.description,
+        time: l.created_at,
+      };
+    });
+  }
+
+  const oldDueCashCollected = oldDueList
+    .filter((p) => p.is_cash)
     .reduce((s, p) => s + Number(p.amount || 0), 0);
-  const oldDueTotalCollected = duePayments.reduce(
+  const oldDueTotalCollected = oldDueList.reduce(
     (s, p) => s + Number(p.amount || 0),
     0
   );
@@ -215,9 +272,10 @@ async function fetchCleanOpsSummary(fromDate, toDate) {
       note: 'Waived dues are NOT added to Cash or UPI.',
     },
     old_due_collections: {
-      count: duePayments.length,
+      count: oldDueList.length,
       total_collected: Number(oldDueTotalCollected.toFixed(2)),
       cash_collected: Number(oldDueCashCollected.toFixed(2)),
+      records: oldDueList,
     },
     to_order_wishlist: toOrderWishlist,
     pending_orders: pendingOrders,
@@ -243,7 +301,7 @@ export default function AiAssistant() {
   const [auditorMessages, setAuditorMessages] = useState([
     {
       role: 'model',
-      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজ কী কী বিক্রি হয়েছে?", "হেলমেটের কেনা দাম কত?", বা "আজকের নিট লাভ কত?"।',
+      text: 'নমস্কার! আমি আপনার SQL-backed AI Business Auditor। উপরে তারিখ/রেঞ্জ বেছে নিন বা প্রশ্ন করুন—যেমন: "আজ কী কী বিক্রি হয়েছে?", "আজ কতজন বকেয়া শোধ করেছে?", বা "আজকের নিট লাভ কত?"।',
     },
   ]);
   const [incognitoMessages, setIncognitoMessages] = useState([]);
@@ -261,17 +319,20 @@ export default function AiAssistant() {
       const fromIso = `${fromDate}T00:00:00`;
       const toIso = `${toDate}T23:59:59.999`;
 
+      // স্টাফদের নাম ম্যাপ করার জন্য সম্ভাব্য সব প্রোফাইল/ইউজার টেবিল চেক করা
       const [
         { data: rangeBills, error: rangeBillsErr },
         { data: allDueBills, error: dueErr },
         { data: partsRows, error: partsErr },
         { data: auditsRows, error: auditsErr },
+        profilesRes,
+        usersRes,
+        staffRes,
+        attendanceRes,
       ] = await Promise.all([
         supabase
           .from('bills')
-          .select(
-            'id, bill_number, customer_name, payment_method, total_amount, paid_amount, due_amount, discount_amount, created_by, created_at'
-          )
+          .select('*')
           .gte('created_at', fromIso)
           .lte('created_at', toIso),
         supabase
@@ -285,15 +346,52 @@ export default function AiAssistant() {
           ),
         supabase
           .from('blind_audits')
-          .select('id, part_name, status, discrepancy, audited_by_name, created_at')
+          .select('*')
           .gte('created_at', fromIso)
           .lte('created_at', toIso),
+        supabase.from('profiles').select('*'),
+        supabase.from('users').select('*'),
+        supabase.from('staff').select('*'),
+        supabase.from('staff_attendance').select('*').limit(100),
       ]);
 
       if (rangeBillsErr) throw rangeBillsErr;
       if (dueErr) throw dueErr;
       if (partsErr) throw partsErr;
       if (auditsErr) throw auditsErr;
+
+      // ইউজার ID থেকে আসল নাম খুঁজে বের করার Map তৈরি
+      const userNameMap = new Map();
+      const registerUser = (id, name) => {
+        if (id && name && String(name).trim() && !String(name).includes('-')) {
+          userNameMap.set(String(id), String(name).trim());
+        }
+      };
+
+      for (const row of profilesRes.data || []) {
+        registerUser(row.id || row.user_id, row.full_name || row.name || row.display_name || row.username);
+      }
+      for (const row of usersRes.data || []) {
+        registerUser(row.id || row.user_id, row.full_name || row.name || row.display_name || row.username);
+      }
+      for (const row of staffRes.data || []) {
+        registerUser(row.id || row.user_id, row.full_name || row.name || row.staff_name);
+      }
+      for (const row of attendanceRes.data || []) {
+        registerUser(row.user_id || row.staff_id, row.staff_name || row.user_name || row.name);
+      }
+      for (const row of auditsRows || []) {
+        registerUser(row.audited_by || row.user_id || row.staff_id, row.audited_by_name || row.staff_name);
+      }
+      for (const b of rangeBills || []) {
+        registerUser(b.created_by, b.created_by_name || b.staff_name || b.seller_name);
+      }
+
+      const resolveStaffName = (id, fallbackName) => {
+        if (fallbackName && String(fallbackName).trim()) return String(fallbackName).trim();
+        if (id && userNameMap.has(String(id))) return userNameMap.get(String(id));
+        return id ? `Staff (${String(id).slice(0, 6)})` : 'Unknown';
+      };
 
       const bills = rangeBills || [];
       const billMap = new Map(bills.map((b) => [b.id, b]));
@@ -428,13 +526,19 @@ export default function AiAssistant() {
       const staffMap = new Map();
       for (const b of bills) {
         const key = b.created_by || 'Unknown';
+        const staffName = resolveStaffName(b.created_by, b.created_by_name || b.staff_name);
         const prev = staffMap.get(key) || {
           staff_id: key,
+          staff_name: staffName,
           bills_count: 0,
           sales_total: 0,
+          cash_collected: 0,
         };
         prev.bills_count += 1;
         prev.sales_total += Number(b.total_amount || 0);
+        if (isCashMethod(b.payment_method)) {
+          prev.cash_collected += Number(b.paid_amount || 0);
+        }
         staffMap.set(key, prev);
       }
 
@@ -457,6 +561,17 @@ export default function AiAssistant() {
         (salesTotal - totalCashCollection).toFixed(2)
       );
 
+      // প্রতিটি বিলের সংক্ষিপ্ত তালিকা যাতে কোনো ওভারপেমেন্ট/ভুল এন্ট্রি থাকলে AI ধরে দিতে পারে
+      const billsBreakdown = bills.map((b) => ({
+        bill_number: b.bill_number,
+        staff_name: resolveStaffName(b.created_by, b.created_by_name || b.staff_name),
+        payment_method: b.payment_method,
+        bill_amount: Number(b.total_amount || 0),
+        paid_amount: Number(b.paid_amount || 0),
+        due_amount: Number(b.due_amount || 0),
+        overpaid_extra: Math.max(0, Number(b.paid_amount || 0) - Number(b.total_amount || 0)),
+      }));
+
       const computedReport = {
         from_date: fromDate,
         to_date: toDate,
@@ -469,6 +584,7 @@ export default function AiAssistant() {
         old_due_cash_collected: oldDueCashCollected,
         total_cash_collection: totalCashCollection,
         upi_total: Number(upiTotal.toFixed(2)),
+        bills_breakdown: billsBreakdown,
         sales_vs_cash_comparison: {
           new_bills_sales_total: Number(salesTotal.toFixed(2)),
           total_cash_collection: totalCashCollection,
@@ -619,15 +735,15 @@ export default function AiAssistant() {
           'Answer ONLY in simple, natural Bengali script (plain text, NO ** markdown bold markers).',
           'CONVERSATION & FOLLOW-UP RULES:',
           '- Always read RECENT_CONVERSATION to understand follow-up questions like "কীভাবে?", "কী বিক্রি করে?", "কেন?", "তার দাম কত?".',
-          '- Never ask "কি বিষয়ে জানতে চাচ্ছেন?" if the answer can be explained from RECENT_CONVERSATION and VERIFIED_SQL_REPORT.',
-          '- When asked "কী কী বিক্রি হয়েছে?", "কী বিক্রি করে লাভ হলো?", or "কীভাবে?" after profit/sales, clearly list every sold item from `sold_parts_detail` with quantity sold, unit cost price, selling total, and net profit.',
-          '- Give a clear, direct, and complete answer to what the user asked without dumping unrelated sections (like customer demands or audits) unless asked or the user asks for "পুরো রিপোর্ট দাও".',
+          '- Never show raw UUIDs to the user; always use `staff_name` from `staff_performance` or `bills_breakdown`.',
+          '- When asked about due settlements ("কতজন বকেয়া শোধ করেছে?"), always check `CLEAN_OPS_SUMMARY.old_due_collections.records` and list customer names, amount paid, and payment method.',
+          '- When asked about suspicious entries or cash mismatch ("সন্দেহজনক মান" or "ক্যাশ কেন বেশি"), check `bills_breakdown` for `overpaid_extra > 0` (where paid_amount is higher than bill_amount, e.g., typing 17800 instead of 1780) and clearly point out the exact bill number and amount.',
+          '- Give a clear, direct, and complete answer to what the user asked without dumping unrelated sections unless asked for "পুরো রিপোর্ট দাও".',
           'DATA RULES:',
           '1. Use ONLY numbers from VERIFIED_SQL_REPORT and CLEAN_OPS_SUMMARY.',
           '2. When asked about a part cost price (কেনা দাম), check `sold_parts_detail` and `parts_cost_catalog` (even for partial/spelling variations like helmet/helmate) and give the exact `unit_cost_price`.',
           '3. Profit must ALWAYS be discount-adjusted `net_profit_after_discount`.',
-          '4. If `sales_vs_cash_comparison.has_large_gap` is true (or sales vs cash is asked), clearly explain new bill sales (`sales_total`) vs cash collection (`new_bill_cash_total` + `old_due_cash_collected`).',
-          '5. Waived dues are NOT cash/UPI collections.',
+          '4. Waived dues are NOT cash/UPI collections.',
           `APP_SECTIONS:
 ${JSON.stringify(APP_SECTIONS_MAP)}`,
           `VERIFIED_SQL_REPORT:
@@ -889,7 +1005,7 @@ ${recentConversation}`,
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
             tab === 'auditor'
-              ? 'যেমন: আজ কী কী বিক্রি হয়েছে? বা হেলমেটের কেনা দাম কত?'
+              ? 'যেমন: আজ কী কী বিক্রি হয়েছে? বা আজ কতজন বকেয়া শোধ করেছে?'
               : 'যেকোনো প্রশ্ন লিখুন...'
           }
           className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
