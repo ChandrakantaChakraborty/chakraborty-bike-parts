@@ -46,9 +46,91 @@ function createMiniBarcodeDataUrl(codeValue, labelText, priceText) {
   return finalCanvas.toDataURL('image/png');
 }
 
+function docToBase64(doc) {
+  const dataUri = doc.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
+}
+
+async function savePdfForWebOrApk(doc, fileName) {
+  const base64Data = docToBase64(doc);
+  const dataUrl = `data:application/pdf;base64,${base64Data}`;
+
+  // ১. Capacitor Native APK হলে Filesystem + Share sheet ব্যবহার
+  try {
+    const capMod = await import('@capacitor/core');
+    const Capacitor = capMod?.Capacitor;
+    const isNative =
+      Capacitor &&
+      typeof Capacitor.isNativePlatform === 'function' &&
+      Capacitor.isNativePlatform();
+
+    if (isNative) {
+      const [{ Filesystem, Directory }, { Share }] = await Promise.all([
+        import('@capacitor/filesystem'),
+        import('@capacitor/share'),
+      ]);
+
+      const writeRes = await Filesystem.writeFile({
+        path: fileName,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+
+      await Share.share({
+        title: fileName,
+        text: 'Barcode Stickers PDF',
+        url: writeRes.uri,
+        dialogTitle: 'PDF খুলুন বা সেভ করুন',
+      });
+      return 'native-share';
+    }
+  } catch (err) {
+    // Share cancel বা plugin অনুপস্থিত থাকলে নিচের fallback-এ যাবে
+    if (err && /cancel/i.test(String(err.message || err))) {
+      return 'cancelled';
+    }
+  }
+
+  // ২. সাধারণ Web Browser / Desktop
+  const isAndroidWebView =
+    /Android/i.test(navigator.userAgent || '') &&
+    (/wv\)/i.test(navigator.userAgent || '') ||
+      window.matchMedia?.('(display-mode: standalone)')?.matches);
+
+  if (!isAndroidWebView) {
+    try {
+      doc.save(fileName);
+      return 'browser-save';
+    } catch {
+      // fallback below
+    }
+  }
+
+  // ৩. WebView / Blob fallback
+  try {
+    const opened = window.open(dataUrl, '_blank');
+    if (opened) return 'data-url-window';
+  } catch {
+    // fallback below
+  }
+
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+  return 'blob-link';
+}
+
 export function BarcodePdfModal({ parts = [], onClose }) {
   const [counts, setCounts] = useState({});
   const [generating, setGenerating] = useState(false);
+  const [statusNote, setStatusNote] = useState('');
 
   const totalStickers = useMemo(() => {
     return Object.values(counts).reduce((sum, val) => {
@@ -63,7 +145,7 @@ export function BarcodePdfModal({ parts = [], onClose }) {
     setCounts((prev) => ({ ...prev, [partId]: clean }));
   };
 
-  const handleGeneratePdf = () => {
+  const handleGeneratePdf = async () => {
     const selectedItems = [];
     for (const part of parts) {
       const qty = parseInt(counts[part.id] || '0', 10);
@@ -84,6 +166,7 @@ export function BarcodePdfModal({ parts = [], onClose }) {
     if (selectedItems.length === 0) return;
 
     setGenerating(true);
+    setStatusNote('');
     try {
       // ছোট পার্টসের স্টিকারের জন্য A4 পেজে 4x10 = 40টি ছোট লেবেল
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -135,7 +218,20 @@ export function BarcodePdfModal({ parts = [], onClose }) {
         );
       });
 
-      doc.save('mini-parts-barcodes.pdf');
+      const fileName = `mini-parts-barcodes-${Date.now()}.pdf`;
+      const mode = await savePdfForWebOrApk(doc, fileName);
+
+      if (mode === 'native-share') {
+        setStatusNote('Share/Open মেনু থেকে PDF Viewer বা Save-এ দিন।');
+      } else if (mode === 'data-url-window') {
+        setStatusNote('PDF নতুন উইন্ডোতে খোলা হয়েছে।');
+      } else if (mode === 'browser-save' || mode === 'blob-link') {
+        setStatusNote('PDF ডাউনলোড শুরু হয়েছে।');
+      }
+    } catch (err) {
+      setStatusNote(
+        `APK-এ PDF খোলা যায়নি: ${err?.message || 'অজানা সমস্যা'}`
+      );
     } finally {
       setGenerating(false);
     }
@@ -195,19 +291,26 @@ export function BarcodePdfModal({ parts = [], onClose }) {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-slate-200 bg-white px-4 py-3">
-          <span className="text-xs font-semibold text-slate-700">
-            মোট স্টিকার: <strong>{totalStickers}</strong> পিস
-          </span>
-          <button
-            type="button"
-            disabled={totalStickers === 0 || generating}
-            onClick={handleGeneratePdf}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
-          >
-            <FileDown className="h-4 w-4" />
-            {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
-          </button>
+        <div className="border-t border-slate-200 bg-white px-4 py-3">
+          {statusNote && (
+            <p className="mb-2 text-xs font-semibold text-blue-700">
+              {statusNote}
+            </p>
+          )}
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700">
+              মোট স্টিকার: <strong>{totalStickers}</strong> পিস
+            </span>
+            <button
+              type="button"
+              disabled={totalStickers === 0 || generating}
+              onClick={handleGeneratePdf}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+            >
+              <FileDown className="h-4 w-4" />
+              {generating ? 'PDF বানানো হচ্ছে...' : 'PDF ডাউনলোড করো'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
