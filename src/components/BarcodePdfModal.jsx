@@ -54,65 +54,28 @@ function docToBase64(doc) {
 }
 
 async function savePdfDirect(doc, fileName) {
-  const cap = window.Capacitor;
-  const isNative = Boolean(
-    cap &&
-      ((typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
-        cap.isNative)
-  );
-
-  if (isNative) {
-    const base64Data = docToBase64(doc);
-    const fsPlugin = cap?.Plugins?.Filesystem;
-    const sharePlugin = cap?.Plugins?.Share;
-
-    if (fsPlugin && typeof fsPlugin.writeFile === 'function') {
-      const savedFile = await fsPlugin.writeFile({
-        path: fileName,
-        data: base64Data,
-        directory: 'DOCUMENTS',
-      });
-
-      if (sharePlugin && typeof sharePlugin.share === 'function') {
-        try {
-          await sharePlugin.share({
-            title: 'Parts Barcode PDF',
-            text: 'Chakraborty Bike Parts Barcode Labels',
-            url: savedFile.uri,
-            dialogTitle: 'PDF সেভ বা প্রিন্ট করুন',
-          });
-        } catch {}
-      }
-      return 'capacitor-documents';
-    }
-  }
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
 
   try {
-    const pdfBlob = doc.output('blob');
-    const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
-    if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        files: [pdfFile],
+        files: [file],
         title: 'Parts Barcode PDF',
       });
-      return 'web-share';
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      return 'shared';
     }
   } catch {}
 
   try {
     doc.save(fileName);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
     return 'browser-save';
   } catch {
-    const blob = doc.output('blob');
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    return 'blob-link';
+    window.open(blobUrl, '_blank');
+    return 'opened';
   }
 }
 
