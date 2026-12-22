@@ -120,6 +120,7 @@ function buildPartsPayload(raw, existingPart = null) {
 export default function Parts() {
   const { profile } = useAuth();
   const canDeleteAsOwner = isStrictlyOwner(profile);
+  const isStrictOwnerRole = String(profile?.role || '').trim().toLowerCase() === 'owner';
 
   const [parts, setParts] = useState([]);
   const [toOrderList, setToOrderList] = useState([]);
@@ -429,6 +430,7 @@ export default function Parts() {
   }
 
   function startEditingPart(part) {
+    if (!isStrictOwnerRole) return;
     setError('');
     setMessage('');
     setEditingId(part.id);
@@ -463,6 +465,7 @@ export default function Parts() {
   }
 
   async function handleSaveEditPart(part) {
+    if (!isStrictOwnerRole) return;
     const partName = editForm.name.trim();
     if (!partName) {
       setError('পার্টসের নাম ফাঁকা রাখা যাবে না।');
@@ -497,6 +500,7 @@ export default function Parts() {
   }
 
   async function handleAdjustStock(part, delta) {
+    if (!isStrictOwnerRole) return;
     const currentQty = Number(part.stock_qty ?? part.current_stock ?? 0);
     const nextQty = Math.max(0, currentQty + delta);
     const minVal = Number(part.min_stock ?? part.min_stock_alert ?? 2);
@@ -1109,17 +1113,23 @@ export default function Parts() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
-                      <button type="button" onClick={() => handleAdjustStock(part, -1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5" /></button>
+                      {isStrictOwnerRole && (
+                        <>
+                          <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => handleAdjustStock(part, -1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5" /></button>
+                        </>
+                      )}
                       <span className="min-w-[2rem] text-center text-sm font-bold">{part.displayStock}</span>
-                      <button type="button" onClick={() => handleAdjustStock(part, 1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5" /></button>
+                      {isStrictOwnerRole && (
+                        <button type="button" onClick={() => handleAdjustStock(part, 1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5" /></button>
+                      )}
                       {canDeleteAsOwner && (
                         <button type="button" onClick={() => handleRequestDeletePart(part)} className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"><Trash2 className="h-3.5 w-3.5" /></button>
                       )}
                     </div>
                   </div>
 
-                  {isEditing && (
+                  {isStrictOwnerRole && isEditing && (
                     <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                         <input type="text" placeholder="নাম" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
@@ -1279,3 +1289,4 @@ export default function Parts() {
     </AppShell>
   );
 }
+```[cite: 7]
