@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { supabase } from "../lib/supabaseClient";
+import React, { useEffect, useMemo, useState } from 'react';
+import { supabase } from '../config/supabase';
 import {
   Search,
   Phone,
@@ -10,26 +10,26 @@ import {
   Sparkles,
   Bike,
   RotateCcw,
-} from "lucide-react";
+} from 'lucide-react';
 
-const OWNER_NAME = "চক্রবর্তী বাইক পার্টস (ওনার)";
-const OWNER_PHONE_DISPLAY = "+91 9732773377";
-const OWNER_PHONE_TEL = "tel:+919732773377";
-const OWNER_WHATSAPP = "https://wa.me/919732773377";
+const OWNER_NAME = 'চক্রবর্তী বাইক পার্টস';
+const OWNER_PHONE_DISPLAY = '+91 9732773377';
+const OWNER_PHONE_TEL = 'tel:+919732773377';
+const OWNER_WHATSAPP = 'https://wa.me/919732773377';
 
 export default function CustomerCatalog() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("ALL");
-  const [stockFilter, setStockFilter] = useState("ALL");
+  const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [stockFilter, setStockFilter] = useState('ALL');
 
   async function loadCatalog() {
     setLoading(true);
     const { data, error } = await supabase
-      .from("public_parts_catalog")
-      .select("*")
-      .order("name", { ascending: true });
+      .from('public_parts_catalog')
+      .select('*')
+      .order('name', { ascending: true });
 
     if (!error && data) {
       setItems(data);
@@ -41,10 +41,10 @@ export default function CustomerCatalog() {
     loadCatalog();
 
     const channel = supabase
-      .channel("catalog-live")
+      .channel('catalog-live')
       .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "parts" },
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'parts' },
         () => loadCatalog()
       )
       .subscribe();
@@ -56,7 +56,7 @@ export default function CustomerCatalog() {
 
   const categories = useMemo(() => {
     const set = new Set(items.map((i) => i.category).filter(Boolean));
-    return ["ALL", ...Array.from(set)];
+    return ['ALL', ...Array.from(set)];
   }, [items]);
 
   const filtered = useMemo(() => {
@@ -65,18 +65,18 @@ export default function CustomerCatalog() {
       const qty = Number(item.stock_qty ?? 0);
       const isOut = qty <= 0;
 
-      if (stockFilter === "IN_STOCK" && isOut) return false;
-      if (stockFilter === "OUT_OF_STOCK" && !isOut) return false;
-      if (selectedCategory !== "ALL" && item.category !== selectedCategory) return false;
+      if (stockFilter === 'IN_STOCK' && isOut) return false;
+      if (stockFilter === 'OUT_OF_STOCK' && !isOut) return false;
+      if (selectedCategory !== 'ALL' && item.category !== selectedCategory) return false;
 
       if (!q) return true;
-      const hay = `${item.name || ""} ${item.brand || ""} ${item.bike_model || ""} ${item.barcode || ""}`.toLowerCase();
+      const hay = `${item.name || ''} ${item.brand || ''} ${item.bike_model || ''} ${item.barcode || ''}`.toLowerCase();
       return hay.includes(q);
     });
   }, [items, search, selectedCategory, stockFilter]);
 
   const whatsappInquiryUrl = `${OWNER_WHATSAPP}?text=${encodeURIComponent(
-    `নমস্কার, আমি ক্যাটালগে এই পার্টসটি খুঁজে পাইনি: ${search || "বাইক পার্টস"}। স্টকে আছে কি?`
+    `নমস্কার, আমি ক্যাটালগে এই পার্টসটি খুঁজে পাইনি: ${search || 'বাইক পার্টস'}। স্টকে আছে কি?`
   )}`;
 
   return (
@@ -90,7 +90,7 @@ export default function CustomerCatalog() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl">
-                  চক্রবর্তী বাইক পার্টস
+                  {OWNER_NAME}
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                   <Sparkles className="h-3 w-3" /> লাইভ স্টক
@@ -128,17 +128,18 @@ export default function CustomerCatalog() {
 
             <div className="flex flex-wrap gap-2">
               {[
-                { id: "ALL", label: "সব" },
-                { id: "IN_STOCK", label: "স্টকে আছে" },
-                { id: "OUT_OF_STOCK", label: "Out of Stock" },
+                { id: 'ALL', label: 'সব' },
+                { id: 'IN_STOCK', label: 'স্টকে আছে' },
+                { id: 'OUT_OF_STOCK', label: 'Out of Stock' },
               ].map((tab) => (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => setStockFilter(tab.id)}
                   className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                     stockFilter === tab.id
-                      ? "bg-white text-slate-950"
-                      : "bg-slate-900 text-slate-300 ring-1 ring-white/10 hover:bg-slate-800"
+                      ? 'bg-white text-slate-950'
+                      : 'bg-slate-900 text-slate-300 ring-1 ring-white/10 hover:bg-slate-800'
                   }`}
                 >
                   {tab.label}
@@ -151,14 +152,15 @@ export default function CustomerCatalog() {
             {categories.map((cat) => (
               <button
                 key={cat}
+                type="button"
                 onClick={() => setSelectedCategory(cat)}
                 className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                   selectedCategory === cat
-                    ? "bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50"
-                    : "bg-slate-900/70 text-slate-400 ring-1 ring-white/10 hover:text-white"
+                    ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50'
+                    : 'bg-slate-900/70 text-slate-400 ring-1 ring-white/10 hover:text-white'
                 }`}
               >
-                {cat === "ALL" ? "সব ক্যাটাগরি" : cat}
+                {cat === 'ALL' ? 'সব ক্যাটাগরি' : cat}
               </button>
             ))}
           </div>
@@ -199,12 +201,13 @@ export default function CustomerCatalog() {
                   <MessageCircle className="h-4 w-4" />
                   WhatsApp-এ জানুন
                 </a>
-                {(search || selectedCategory !== "ALL" || stockFilter !== "ALL") && (
+                {(search || selectedCategory !== 'ALL' || stockFilter !== 'ALL') && (
                   <button
+                    type="button"
                     onClick={() => {
-                      setSearch("");
-                      setSelectedCategory("ALL");
-                      setStockFilter("ALL");
+                      setSearch('');
+                      setSelectedCategory('ALL');
+                      setStockFilter('ALL');
                     }}
                     className="inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-slate-900 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-800"
                   >
@@ -226,14 +229,14 @@ export default function CustomerCatalog() {
                     key={item.id}
                     className={`flex flex-col justify-between rounded-3xl border p-5 transition ${
                       isOut
-                        ? "border-rose-500/25 bg-rose-950/10 opacity-85"
-                        : "border-white/10 bg-white/[0.03] hover:border-amber-400/40"
+                        ? 'border-rose-500/25 bg-rose-950/10 opacity-85'
+                        : 'border-white/10 bg-white/[0.03] hover:border-amber-400/40'
                     }`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <span className="rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300">
-                          {item.brand || "Generic"} • {item.category || "Parts"}
+                          {item.brand || 'Generic'} • {item.category || 'Parts'}
                         </span>
 
                         {isOut ? (
@@ -265,13 +268,13 @@ export default function CustomerCatalog() {
                       <div>
                         <p className="text-[11px] text-slate-400">আনুমানিক দাম</p>
                         <p className="text-lg font-extrabold text-amber-300">
-                          {item.retail_price ? `₹${item.retail_price}` : "ফোনে জেনে নিন"}
+                          {item.retail_price ? `₹${item.retail_price}` : 'ফোনে জেনে নিন'}
                         </p>
                       </div>
 
                       <a
                         href={`${OWNER_WHATSAPP}?text=${encodeURIComponent(
-                          `নমস্কার, "${item.name}" (${item.bike_model || ""}) কি এখন পাওয়া যাবে?`
+                          `নমস্কার, "${item.name}" (${item.bike_model || ''}) কি এখন পাওয়া যাবে?`
                         )}`}
                         target="_blank"
                         rel="noreferrer"
