@@ -97,78 +97,44 @@ export default function PosBilling() {
   const handlePickFromContacts = async () => {
     setError('');
     setMessage('');
-    const cap = window.Capacitor;
-    const isNative = Boolean(
-      cap &&
-        ((typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
-          cap.isNative)
-    );
-
-    if (isNative) {
-      const contactsPlugin = cap?.Plugins?.Contacts;
-      if (contactsPlugin && typeof contactsPlugin.pickContact === 'function') {
-        try {
-          if (typeof contactsPlugin.requestPermissions === 'function') {
-            const perm = await contactsPlugin.requestPermissions();
-            if (perm?.contacts === 'denied') {
-              setError('ফোনের Settings থেকে Contacts পারমিশন Allow করুন।');
-              return;
-            }
-          }
-          const res = await contactsPlugin.pickContact({
-            projection: { name: true, phones: true },
-          });
-          const contact = res?.contact;
-          if (!contact) return;
-          const pickedName =
-            contact.name?.display ||
-            [contact.name?.given, contact.name?.family].filter(Boolean).join(' ') ||
-            '';
-          const rawTel = contact.phones?.[0]?.number || '';
-          const cleanTel = normalizeIndianPhone(rawTel);
-          if (pickedName) {
-            setCustomerName(pickedName);
-          }
-          if (cleanTel) {
-            setCustomerPhone(cleanTel);
-          } else {
-            setError('নির্বাচিত কন্টাক্টে কোনো ফোন নম্বর পাওয়া যায়নি।');
-          }
-          return;
-        } catch (err) {
-          const msg = String(err?.message || '');
-          if (!/cancel|abort/i.test(msg)) {
-            setError(msg || 'কন্টাক্ট বুক খোলা যায়নি।');
-          }
-          return;
-        }
-      }
-    }
 
     if (navigator.contacts && typeof navigator.contacts.select === 'function') {
       try {
         const selected = await navigator.contacts.select(['name', 'tel'], {
           multiple: false,
         });
-        if (selected && selected.length > 0) {
-          const item = selected[0];
-          const pickedName = item.name?.[0] || '';
-          const cleanTel = normalizeIndianPhone(item.tel?.[0] || '');
+        if (selected?.length > 0) {
+          const pickedName = selected[0]?.name?.[0] || '';
+          const cleanTel = normalizeIndianPhone(selected[0]?.tel?.[0] || '');
           if (pickedName) setCustomerName(pickedName);
           if (cleanTel) setCustomerPhone(cleanTel);
-          else setError('নির্বাচিত কন্টাক্টে কোনো ফোন নম্বর পাওয়া যায়নি।');
+          return;
         }
-        return;
       } catch (err) {
-        if (err?.name !== 'AbortError') {
-          setError('কন্টাক্ট নেওয়া সম্ভব হয়নি। হাতে নম্বর লিখুন।');
-        }
-        return;
+        if (err?.name === 'AbortError') return;
       }
     }
 
+    const q = customerName.trim() || customerPhone.trim();
+    const { data, error: lookupErr } = await supabase
+      .from('bills')
+      .select('customer_name, customer_phone')
+      .not('customer_phone', 'is', null)
+      .ilike('customer_name', q ? `%${q}%` : '%')
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (!lookupErr && data?.length > 0 && data[0].customer_phone) {
+      if (data[0].customer_name) setCustomerName(data[0].customer_name);
+      setCustomerPhone(normalizeIndianPhone(data[0].customer_phone));
+      setMessage(
+        `আগের কাস্টমার পাওয়া গেছে: ${data[0].customer_name || ''} (${data[0].customer_phone})`
+      );
+      return;
+    }
+
     setError(
-      'এই ডিভাইস বা ব্রাউজারে সরাসরি কন্টাক্ট পিকার সাপোর্ট নেই—হাতে নাম ও নম্বর লিখুন।'
+      'নতুন কাস্টমার হলে নাম ও ১০ ডিজিটের ফোন নম্বর একবার হাতে লিখুন—পরের বার এক ক্লিকেই চলে আসবে।'
     );
   };
 
