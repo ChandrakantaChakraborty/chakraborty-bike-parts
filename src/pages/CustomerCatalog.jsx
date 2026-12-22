@@ -107,7 +107,7 @@ export default function CustomerCatalog() {
             className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
           >
             <Phone className="h-4 w-4" />
-            বাবার নম্বর
+            সরাসরি কল করুন
           </a>
         </div>
       </header>
