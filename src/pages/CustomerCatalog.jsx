@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { supabase } from "../lib/supabaseClient"; // তোমার supabase client-এর পাথ অনুযায়ী ঠিক করে নিও
+import { supabase } from "../lib/supabaseClient";
 import {
   Search,
   Phone,
@@ -12,18 +12,17 @@ import {
   RotateCcw,
 } from "lucide-react";
 
-// বাবার নম্বর এখানে বসাও (দেশের কোডসহ WhatsApp-এর জন্য)
 const OWNER_NAME = "চক্রবর্তী বাইক পার্টস (ওনার)";
-const OWNER_PHONE_DISPLAY = "+91 9XXXXXXXXX";
-const OWNER_PHONE_TEL = "tel:+919XXXXXXXXX";
-const OWNER_WHATSAPP = "https://wa.me/919XXXXXXXXX";
+const OWNER_PHONE_DISPLAY = "+91 9732773377";
+const OWNER_PHONE_TEL = "tel:+919732773377";
+const OWNER_WHATSAPP = "https://wa.me/919732773377";
 
 export default function CustomerCatalog() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
-  const [stockFilter, setStockFilter] = useState("ALL"); // ALL | IN_STOCK | OUT_OF_STOCK
+  const [stockFilter, setStockFilter] = useState("ALL");
 
   async function loadCatalog() {
     setLoading(true);
@@ -41,7 +40,6 @@ export default function CustomerCatalog() {
   useEffect(() => {
     loadCatalog();
 
-    // লাইভ আপডেটের জন্য (Supabase Realtime চালু থাকলে)
     const channel = supabase
       .channel("catalog-live")
       .on(
@@ -83,7 +81,6 @@ export default function CustomerCatalog() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* প্রিমিয়াম হেডার */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-slate-950/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-3">
@@ -105,20 +102,17 @@ export default function CustomerCatalog() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <a
-              href={OWNER_PHONE_TEL}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
-            >
-              <Phone className="h-4 w-4" />
-              বাবার নম্বর
-            </a>
-          </div>
+          <a
+            href={OWNER_PHONE_TEL}
+            className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
+          >
+            <Phone className="h-4 w-4" />
+            বাবার নম্বর
+          </a>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6">
-        {/* সার্চ ও ফিল্টার বার */}
         <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 shadow-2xl sm:p-5">
           <div className="flex flex-col gap-3 md:flex-row md:items-center">
             <div className="relative flex-1">
@@ -153,7 +147,6 @@ export default function CustomerCatalog() {
             </div>
           </div>
 
-          {/* ক্যাটাগরি চিপস */}
           <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
             {categories.map((cat) => (
               <button
@@ -171,7 +164,6 @@ export default function CustomerCatalog() {
           </div>
         </section>
 
-        {/* রেজাল্ট গ্রিড */}
         <section className="mt-6">
           {loading ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -183,7 +175,6 @@ export default function CustomerCatalog() {
               ))}
             </div>
           ) : filtered.length === 0 ? (
-            /* পার্টস খুঁজে না পেলে বাবার কল ও WhatsApp কার্ড */
             <div className="mt-4 rounded-3xl border border-amber-400/30 bg-gradient-to-br from-amber-400/10 via-slate-900 to-slate-950 p-7 text-center">
               <h2 className="text-xl font-bold text-white">
                 এই পার্টসটি ক্যাটালগে খুঁজে পাওয়া যায়নি
@@ -296,8 +287,7 @@ export default function CustomerCatalog() {
           )}
         </section>
 
-        {/* নিচে সবসময় বাবার হেল্পলাইন ব্যানার */}
-        <footer className="mt-10 rounded-3xl border border-white/10 bg-slate-900/80 p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <footer className="mt-10 flex flex-col items-center justify-between gap-4 rounded-3xl border border-white/10 bg-slate-900/80 p-5 sm:flex-row">
           <div>
             <p className="text-sm font-semibold text-white">
               পার্টস খুঁজে পাচ্ছেন না? সরাসরি কথা বলুন
