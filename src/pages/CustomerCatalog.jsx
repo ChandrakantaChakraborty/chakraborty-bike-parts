@@ -1,0 +1,329 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { supabase } from "../lib/supabaseClient"; // তোমার supabase client-এর পাথ অনুযায়ী ঠিক করে নিও
+import {
+  Search,
+  Phone,
+  MessageCircle,
+  PackageCheck,
+  AlertTriangle,
+  XCircle,
+  Sparkles,
+  Bike,
+  RotateCcw,
+} from "lucide-react";
+
+// বাবার নম্বর এখানে বসাও (দেশের কোডসহ WhatsApp-এর জন্য)
+const OWNER_NAME = "চক্রবর্তী বাইক পার্টস (ওনার)";
+const OWNER_PHONE_DISPLAY = "+91 9XXXXXXXXX";
+const OWNER_PHONE_TEL = "tel:+919XXXXXXXXX";
+const OWNER_WHATSAPP = "https://wa.me/919XXXXXXXXX";
+
+export default function CustomerCatalog() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("ALL");
+  const [stockFilter, setStockFilter] = useState("ALL"); // ALL | IN_STOCK | OUT_OF_STOCK
+
+  async function loadCatalog() {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("public_parts_catalog")
+      .select("*")
+      .order("name", { ascending: true });
+
+    if (!error && data) {
+      setItems(data);
+    }
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    loadCatalog();
+
+    // লাইভ আপডেটের জন্য (Supabase Realtime চালু থাকলে)
+    const channel = supabase
+      .channel("catalog-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "parts" },
+        () => loadCatalog()
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  const categories = useMemo(() => {
+    const set = new Set(items.map((i) => i.category).filter(Boolean));
+    return ["ALL", ...Array.from(set)];
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      const qty = Number(item.stock_qty ?? 0);
+      const isOut = qty <= 0;
+
+      if (stockFilter === "IN_STOCK" && isOut) return false;
+      if (stockFilter === "OUT_OF_STOCK" && !isOut) return false;
+      if (selectedCategory !== "ALL" && item.category !== selectedCategory) return false;
+
+      if (!q) return true;
+      const hay = `${item.name || ""} ${item.brand || ""} ${item.bike_model || ""} ${item.barcode || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [items, search, selectedCategory, stockFilter]);
+
+  const whatsappInquiryUrl = `${OWNER_WHATSAPP}?text=${encodeURIComponent(
+    `নমস্কার, আমি ক্যাটালগে এই পার্টসটি খুঁজে পাইনি: ${search || "বাইক পার্টস"}। স্টকে আছে কি?`
+  )}`;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* প্রিমিয়াম হেডার */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-slate-950/85 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-400/15 ring-1 ring-amber-400/40">
+              <Bike className="h-6 w-6 text-amber-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl">
+                  চক্রবর্তী বাইক পার্টস
+                </h1>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+                  <Sparkles className="h-3 w-3" /> লাইভ স্টক
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                আসল স্পেয়ার পার্টস ক্যাটালগ • রিয়েল-টাইম স্টক আপডেট
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <a
+              href={OWNER_PHONE_TEL}
+              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
+            >
+              <Phone className="h-4 w-4" />
+              বাবার নম্বর
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 py-6">
+        {/* সার্চ ও ফিল্টার বার */}
+        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 shadow-2xl sm:p-5">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="পার্টসের নাম, বাইক মডেল, ব্র্যান্ড বা বারকোড দিয়ে খুঁজুন..."
+                className="w-full rounded-2xl border border-white/10 bg-slate-900/90 py-3 pl-11 pr-4 text-sm text-white placeholder-slate-400 outline-none transition focus:border-amber-400/60"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: "ALL", label: "সব" },
+                { id: "IN_STOCK", label: "স্টকে আছে" },
+                { id: "OUT_OF_STOCK", label: "Out of Stock" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setStockFilter(tab.id)}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    stockFilter === tab.id
+                      ? "bg-white text-slate-950"
+                      : "bg-slate-900 text-slate-300 ring-1 ring-white/10 hover:bg-slate-800"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* ক্যাটাগরি চিপস */}
+          <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setSelectedCategory(cat)}
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                  selectedCategory === cat
+                    ? "bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50"
+                    : "bg-slate-900/70 text-slate-400 ring-1 ring-white/10 hover:text-white"
+                }`}
+              >
+                {cat === "ALL" ? "সব ক্যাটাগরি" : cat}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* রেজাল্ট গ্রিড */}
+        <section className="mt-6">
+          {loading ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-40 animate-pulse rounded-3xl border border-white/10 bg-white/[0.03]"
+                />
+              ))}
+            </div>
+          ) : filtered.length === 0 ? (
+            /* পার্টস খুঁজে না পেলে বাবার কল ও WhatsApp কার্ড */
+            <div className="mt-4 rounded-3xl border border-amber-400/30 bg-gradient-to-br from-amber-400/10 via-slate-900 to-slate-950 p-7 text-center">
+              <h2 className="text-xl font-bold text-white">
+                এই পার্টসটি ক্যাটালগে খুঁজে পাওয়া যায়নি
+              </h2>
+              <p className="mx-auto mt-2 max-w-lg text-sm text-slate-300">
+                চিন্তা নেই—{OWNER_NAME}-কে সরাসরি ফোন করুন বা WhatsApp-এ মেসেজ দিন, আমরা স্টক বা অর্ডার মিলিয়ে জানিয়ে দেব।
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                <a
+                  href={OWNER_PHONE_TEL}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-amber-400 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-amber-300"
+                >
+                  <Phone className="h-4 w-4" />
+                  কল করুন ({OWNER_PHONE_DISPLAY})
+                </a>
+                <a
+                  href={whatsappInquiryUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  WhatsApp-এ জানুন
+                </a>
+                {(search || selectedCategory !== "ALL" || stockFilter !== "ALL") && (
+                  <button
+                    onClick={() => {
+                      setSearch("");
+                      setSelectedCategory("ALL");
+                      setStockFilter("ALL");
+                    }}
+                    className="inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-slate-900 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-800"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    ফিল্টার রিসেট
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filtered.map((item) => {
+                const qty = Number(item.stock_qty ?? 0);
+                const isOut = qty <= 0;
+                const isLow = qty > 0 && qty <= 2;
+
+                return (
+                  <article
+                    key={item.id}
+                    className={`flex flex-col justify-between rounded-3xl border p-5 transition ${
+                      isOut
+                        ? "border-rose-500/25 bg-rose-950/10 opacity-85"
+                        : "border-white/10 bg-white/[0.03] hover:border-amber-400/40"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300">
+                          {item.brand || "Generic"} • {item.category || "Parts"}
+                        </span>
+
+                        {isOut ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-300 ring-1 ring-rose-500/30">
+                            <XCircle className="h-3.5 w-3.5" /> Out of Stock
+                          </span>
+                        ) : isLow ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                            <AlertTriangle className="h-3.5 w-3.5" /> মাত্র {qty}টি বাকি
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                            <PackageCheck className="h-3.5 w-3.5" /> In Stock
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="mt-3 text-base font-bold text-white">
+                        {item.name}
+                      </h3>
+                      {item.bike_model && (
+                        <p className="mt-1 text-xs text-slate-400">
+                          মডেল: {item.bike_model}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4">
+                      <div>
+                        <p className="text-[11px] text-slate-400">আনুমানিক দাম</p>
+                        <p className="text-lg font-extrabold text-amber-300">
+                          {item.retail_price ? `₹${item.retail_price}` : "ফোনে জেনে নিন"}
+                        </p>
+                      </div>
+
+                      <a
+                        href={`${OWNER_WHATSAPP}?text=${encodeURIComponent(
+                          `নমস্কার, "${item.name}" (${item.bike_model || ""}) কি এখন পাওয়া যাবে?`
+                        )}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                      >
+                        জিজ্ঞাসা করুন
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* নিচে সবসময় বাবার হেল্পলাইন ব্যানার */}
+        <footer className="mt-10 rounded-3xl border border-white/10 bg-slate-900/80 p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-semibold text-white">
+              পার্টস খুঁজে পাচ্ছেন না? সরাসরি কথা বলুন
+            </p>
+            <p className="text-xs text-slate-400">
+              {OWNER_NAME} • {OWNER_PHONE_DISPLAY}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <a
+              href={OWNER_PHONE_TEL}
+              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950"
+            >
+              <Phone className="h-4 w-4" /> ফোন করুন
+            </a>
+            <a
+              href={OWNER_WHATSAPP}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950"
+            >
+              <MessageCircle className="h-4 w-4" /> WhatsApp
+            </a>
+          </div>
+        </footer>
+      </main>
+    </div>
+  );
+}
