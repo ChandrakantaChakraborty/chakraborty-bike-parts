@@ -25,6 +25,7 @@ import BlindAudit from './pages/BlindAudit';
 import CashClosing from './pages/CashClosing';
 import ActivityLogs from './pages/ActivityLogs';
 import AiAssistant from './pages/AiAssistant';
+import CustomerCatalog from './pages/CustomerCatalog';
 import {
   DUE_SORT_OPTIONS,
   getDueLedger,
@@ -32,6 +33,7 @@ import {
 } from './services/auditService';
 
 const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
+const PUBLIC_PATHS = new Set(['/catalog']);
 
 function isOwnerOrSuperAdmin(profile, isOwner) {
   const role = String(profile?.role || '').trim().toLowerCase();
@@ -226,7 +228,6 @@ function SensitiveRouteGuard({ path, title, children }) {
 
   const canAccess = isOwnerOrSuperAdmin(profile, isOwner);
 
-  // Staff accounts cannot access Parts, Logs, or AI routes
   if (!canAccess) {
     return <Navigate to="/pos" replace />;
   }
@@ -273,9 +274,11 @@ function RouterSecurityShell({ children }) {
   const [unlockedPath, setUnlockedPath] = useState(null);
   const [pendingPath, setPendingPath] = useState(null);
 
-  // Auto-lock whenever the user navigates away from a sensitive route
   useEffect(() => {
     const currentPath = location.pathname;
+    if (PUBLIC_PATHS.has(currentPath)) {
+      return;
+    }
     if (!SENSITIVE_PATHS.has(currentPath)) {
       setUnlockedPath(null);
     } else if (!canAccessSensitive) {
@@ -588,6 +591,7 @@ export default function App() {
         <BrowserRouter>
           <RouterSecurityShell>
             <Routes>
+              <Route path="/catalog" element={<CustomerCatalog />} />
               <Route path="/login" element={<Login />} />
 
               <Route
