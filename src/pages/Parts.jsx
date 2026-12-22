@@ -857,16 +857,16 @@ export default function Parts() {
           </div>
           <div className="flex flex-wrap gap-1.5">
             <button type="button" onClick={() => setShowToOrderSection((p) => !p)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${showToOrderSection ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-indigo-200 bg-indigo-50 text-indigo-800'}`}>
-              <ClipboardList className="h-4 w-4"/> অর্ডার দিতে হবে ({toOrderList.length})
+              <ClipboardList className="h-4 w-4" /> অর্ডার দিতে হবে ({toOrderList.length})
             </button>
             <button type="button" onClick={() => setShowPendingSection((p) => !p)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${showPendingSection ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
-              <PackageCheck className="h-4 w-4"/> অর্ডার দেওয়া মাল ({pendingOrders.length})
+              <PackageCheck className="h-4 w-4" /> অর্ডার দেওয়া মাল ({pendingOrders.length})
             </button>
             <button type="button" onClick={() => setShowDemandSection((p) => !p)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${showDemandSection ? 'border-purple-700 bg-purple-700 text-white' : 'border-purple-200 bg-purple-50 text-purple-800'}`}>
-              <Flame className="h-4 w-4"/> কাস্টমার ডিমান্ড ({demandRequests.length})
+              <Flame className="h-4 w-4" /> কাস্টমার ডিমান্ড ({demandRequests.length})
             </button>
             <button type="button" onClick={() => setShowBarcodeModal(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700">
-              <FileDown className="h-4 w-4"/> ছোট স্টিকার PDF
+              <FileDown className="h-4 w-4" /> ছোট স্টিকার PDF
             </button>
           </div>
         </div>
@@ -878,10 +878,10 @@ export default function Parts() {
           <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
-                <ClipboardList className="h-4 w-4 text-indigo-700"/>
+                <ClipboardList className="h-4 w-4 text-indigo-700" />
                 <span>অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})</span>
               </div>
-              <button type="button" onClick={() => setShowToOrderSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4"/></button>
+              <button type="button" onClick={() => setShowToOrderSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4" /></button>
             </div>
             {toOrderList.length === 0 ? (
               <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">লিস্টে কোনো আইটেম নেই।</p>
@@ -898,8 +898,8 @@ export default function Parts() {
                     <div className="flex items-center gap-1.5">
                       <input type="number" min="1" placeholder="কত পিস?" value={toOrderQtyMap[item.orderId] ?? ''} onChange={(e) => setToOrderQtyMap((prev) => ({ ...prev, [item.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
                       <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">মোট: ₹{Math.round(unitCost * Number(toOrderQtyMap[item.orderId] || 0))}</span>
-                      <button type="button" onClick={() => handleMoveWishlistToOrder(item)} className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5"/> অর্ডার দাও</button>
-                      <button type="button" onClick={() => handleRemoveFromToOrderList(item)} className="rounded-lg border border-slate-300 p-1.5 text-slate-500"><X className="h-3.5 w-3.5"/></button>
+                      <button type="button" onClick={() => handleMoveWishlistToOrder(item)} className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
+                      <button type="button" onClick={() => handleRemoveFromToOrderList(item)} className="rounded-lg border border-slate-300 p-1.5 text-slate-500"><X className="h-3.5 w-3.5" /></button>
                     </div>
                   </div>
                 );
@@ -912,11 +912,11 @@ export default function Parts() {
           <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-950">
-                <PackageCheck className="h-4 w-4 text-amber-700"/>
+                <PackageCheck className="h-4 w-4 text-amber-700" />
                 <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
                 <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">সব মিলিয়ে বাকি দাম: ₹{Math.round(grandTotalRemainingCost)}</span>
               </div>
-              <button type="button" onClick={() => setShowPendingSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4"/></button>
+              <button type="button" onClick={() => setShowPendingSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4" /></button>
             </div>
             {pendingOrders.length === 0 ? (
               <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">কোনো পেন্ডিং অর্ডার নেই।</p>
@@ -937,8 +937,8 @@ export default function Parts() {
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <input type="number" min="1" value={receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty} onChange={(e) => setReceiveQtyMap((prev) => ({ ...prev, [orderItem.orderId]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold" />
-                      <button type="button" onClick={() => handleConfirmReceived(orderItem)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"><CheckCircle2 className="h-3.5 w-3.5"/> মাল এসেছে</button>
-                      <button type="button" onClick={() => handleCancelOrderRow(orderItem)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"><XCircle className="h-3.5 w-3.5"/> Cancel</button>
+                      <button type="button" onClick={() => handleConfirmReceived(orderItem)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"><CheckCircle2 className="h-3.5 w-3.5" /> মাল এসেছে</button>
+                      <button type="button" onClick={() => handleCancelOrderRow(orderItem)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"><XCircle className="h-3.5 w-3.5" /> Cancel</button>
                     </div>
                   </div>
                 );
@@ -951,10 +951,10 @@ export default function Parts() {
           <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-purple-950">
-                <Flame className="h-4 w-4 text-purple-700"/>
+                <Flame className="h-4 w-4 text-purple-700" />
                 <span>দোকানে নেই এমন পার্টসের চাহিদা (Customer Demand)</span>
               </div>
-              <button type="button" onClick={() => setShowDemandSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4"/></button>
+              <button type="button" onClick={() => setShowDemandSection(false)} className="rounded-lg p-1 text-slate-500 hover:bg-white"><X className="h-4 w-4" /></button>
             </div>
             <form onSubmit={handleAddDemandRequest} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
               <input type="text" placeholder="যে পার্টস কাস্টমার চেয়েছে *" value={demandName} onChange={(e) => setDemandName(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs" />
@@ -984,9 +984,9 @@ export default function Parts() {
                       <p className="text-slate-500">মডেল: {req.bike_model || 'Universal'}{req.notes ? ` • ${req.notes}` : ''}</p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <button type="button" onClick={() => handleIncrementDemand(req)} className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white"><Plus className="h-3.5 w-3.5"/> ১ জন</button>
+                      <button type="button" onClick={() => handleIncrementDemand(req)} className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white"><Plus className="h-3.5 w-3.5" /> ১ জন</button>
                       <button type="button" onClick={() => handleMoveDemandToInventoryForm(req)} className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-bold text-blue-700">Parts-এ যোগ করো</button>
-                      <button type="button" onClick={() => handleDeleteDemand(req)} className="rounded-lg border border-rose-200 p-1.5 text-rose-600"><Trash2 className="h-3.5 w-3.5"/></button>
+                      <button type="button" onClick={() => handleDeleteDemand(req)} className="rounded-lg border border-rose-200 p-1.5 text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
                     </div>
                   </div>
                 ))}
@@ -998,7 +998,7 @@ export default function Parts() {
         <form ref={addFormRef} onSubmit={handleAddPart} className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <PackagePlus className="h-4 w-4 text-blue-600"/>
+              <PackagePlus className="h-4 w-4 text-blue-600" />
               <span>নতুন পার্টস যুক্ত করুন</span>
             </div>
             <button
@@ -1009,7 +1009,7 @@ export default function Parts() {
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
             >
-              <Calculator className="h-4 w-4"/> MRP ক্যালকুলেটর
+              <Calculator className="h-4 w-4" /> MRP ক্যালকুলেটর
             </button>
           </div>
 
@@ -1018,7 +1018,7 @@ export default function Parts() {
             <div className="flex gap-1.5">
               <input type="text" placeholder="বারকোড স্ক্যান করুন বা লিখুন" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               <button type="button" disabled={startingCamera} onClick={scanning ? stopScanner : startScanner} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-xs font-semibold text-slate-700">
-                {scanning ? <><X className="h-4 w-4"/> বন্ধ</> : <><Camera className="h-4 w-4 text-blue-600"/> {startingCamera ? 'খুলছে...' : 'স্ক্যান'}</>}
+                {scanning ? <><X className="h-4 w-4" /> বন্ধ</> : <><Camera className="h-4 w-4 text-blue-600" /> {startingCamera ? 'খুলছে...' : 'স্ক্যান'}</>}
               </button>
             </div>
           </div>
@@ -1061,7 +1061,7 @@ export default function Parts() {
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <div className="relative min-w-[200px] flex-1">
-              <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400"/>
+              <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
               <input type="text" placeholder="নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক দিয়ে খুঁজুন..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm" />
             </div>
             <button type="button" onClick={() => setOnlyLowStock((p) => !p)} className={`rounded-xl border px-3 py-2 text-xs font-bold ${onlyLowStock ? 'border-amber-600 bg-amber-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}>
@@ -1071,7 +1071,7 @@ export default function Parts() {
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
-              <ArrowUpDown className="h-3.5 w-3.5 text-slate-500"/>
+              <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
               <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-transparent font-semibold text-slate-700 focus:outline-none">
                 <option value="recent">সাজান: নতুন আগে</option>
                 <option value="alpha">A → Z</option>
@@ -1115,16 +1115,16 @@ export default function Parts() {
                     <div className="flex items-center gap-1.5">
                       {isStrictOwnerRole && (
                         <>
-                          <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5"/></button>
-                          <button type="button" onClick={() => handleAdjustStock(part, -1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5"/></button>
+                          <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => handleAdjustStock(part, -1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5" /></button>
                         </>
                       )}
                       <span className="min-w-[2rem] text-center text-sm font-bold">{part.displayStock}</span>
                       {isStrictOwnerRole && (
-                        <button type="button" onClick={() => handleAdjustStock(part, 1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5"/></button>
+                        <button type="button" onClick={() => handleAdjustStock(part, 1)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5" /></button>
                       )}
                       {canDeleteAsOwner && (
-                        <button type="button" onClick={() => handleRequestDeletePart(part)} className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"><Trash2 className="h-3.5 w-3.5"/></button>
+                        <button type="button" onClick={() => handleRequestDeletePart(part)} className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"><Trash2 className="h-3.5 w-3.5" /></button>
                       )}
                     </div>
                   </div>
@@ -1153,21 +1153,21 @@ export default function Parts() {
                         <input type="number" placeholder="Min" value={editForm.min_stock} onChange={(e) => setEditForm({ ...editForm, min_stock: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs" />
                       </div>
                       <div className="flex flex-wrap justify-end gap-2">
-                        <button type="button" onClick={() => { setCalcTarget('edit'); setCalcOpen(true); }} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700"><Calculator className="h-3.5 w-3.5"/> ক্যালকুলেটর</button>
+                        <button type="button" onClick={() => { setCalcTarget('edit'); setCalcOpen(true); }} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700"><Calculator className="h-3.5 w-3.5" /> ক্যালকুলেটর</button>
                         <button type="button" onClick={() => setEditingId(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700">বাতিল</button>
-                        <button type="button" disabled={updatingId === part.id} onClick={() => handleSaveEditPart(part)} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"><Save className="h-3.5 w-3.5"/> {updatingId === part.id ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করো'}</button>
+                        <button type="button" disabled={updatingId === part.id} onClick={() => handleSaveEditPart(part)} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"><Save className="h-3.5 w-3.5" /> {updatingId === part.id ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করো'}</button>
                       </div>
                     </div>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
                     <button type="button" onClick={() => handleAddToOrderList(part)} disabled={inWishlist} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${inWishlist ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-slate-300 bg-slate-50 text-slate-700'}`}>
-                      <BookmarkPlus className="h-3.5 w-3.5"/> {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
+                      <BookmarkPlus className="h-3.5 w-3.5" /> {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
                     </button>
                     <div className="flex items-center gap-2">
                       <input type="number" min="1" placeholder="অর্ডার পিস" value={orderQtyMap[part.id] ?? ''} onChange={(e) => setOrderQtyMap((prev) => ({ ...prev, [part.id]: e.target.value }))} className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
                       <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">খরচ: ₹{Math.round(part.displayCost * Number(orderQtyMap[part.id] || 0))}</span>
-                      <button type="button" onClick={() => handlePlaceOrder(part)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5"/> অর্ডার দাও</button>
+                      <button type="button" onClick={() => handlePlaceOrder(part)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
                     </div>
                   </div>
                 </div>
@@ -1176,10 +1176,14 @@ export default function Parts() {
           </div>
         )}
 
-        {showBarcodeModal && <BarcodePdfModal onClose="{()" parts="{normalizedParts}"> setShowBarcodeModal(false)} />}
+        {showBarcodeModal && <BarcodePdfModal parts={normalizedParts} onClose={() => setShowBarcodeModal(false)} />}
 
         {partToDelete && canDeleteAsOwner && (
-          <OwnerPasswordModal ${partToDelete.name" Owner description="{`" onClose="{()" onConfirm="{handleConfirmDeletePart}" partToDelete.part_name}" title="Owner পাসওয়ার্ড দিয়ে ডিলিট করুন" || করতে চাইলে ডিলিট তোমার পার্টসটি পাসওয়ার্ড লিখো।`}> setPartToDelete(null)}
+          <OwnerPasswordModal
+            title="Owner পাসওয়ার্ড দিয়ে ডিলিট করুন"
+            description={`"${partToDelete.name || partToDelete.part_name}" পার্টসটি ডিলিট করতে চাইলে তোমার Owner পাসওয়ার্ড লিখো।`}
+            onConfirm={handleConfirmDeletePart}
+            onClose={() => setPartToDelete(null)}
           />
         )}
 
@@ -1188,10 +1192,10 @@ export default function Parts() {
             <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
               <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <div className="flex items-center gap-2">
-                  <Calculator className="h-5 w-5 text-blue-600"/>
+                  <Calculator className="h-5 w-5 text-blue-600" />
                   <h3 className="text-base font-bold text-slate-900">MRP ডিসকাউন্ট ক্যালকুলেটর</h3>
                 </div>
-                <button type="button" onClick={() => setCalcOpen(false)} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5"/></button>
+                <button type="button" onClick={() => setCalcOpen(false)} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
               </div>
 
               <div className="space-y-3 text-sm">
