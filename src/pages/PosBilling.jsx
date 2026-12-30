@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
+import { toTitleCase } from '../utils/textFormat';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
 import {
   Camera,
@@ -116,7 +117,7 @@ export default function PosBilling() {
           multiple: false,
         });
         if (selected?.length > 0) {
-          const pickedName = selected[0]?.name?.[0] || '';
+          const pickedName = toTitleCase(selected[0]?.name?.[0] || '');
           const cleanTel = normalizeIndianPhone(selected[0]?.tel?.[0] || '');
           if (pickedName) setCustomerName(pickedName);
           if (cleanTel) setCustomerPhone(cleanTel);
@@ -137,10 +138,10 @@ export default function PosBilling() {
       .limit(1);
 
     if (!lookupErr && data?.length > 0 && data[0].customer_phone) {
-      if (data[0].customer_name) setCustomerName(data[0].customer_name);
+      if (data[0].customer_name) setCustomerName(toTitleCase(data[0].customer_name));
       setCustomerPhone(normalizeIndianPhone(data[0].customer_phone));
       setMessage(
-        `আগের কাস্টমার পাওয়া গেছে: ${data[0].customer_name || ''} (${data[0].customer_phone})`
+        `আগের কাস্টমার পাওয়া গেছে: ${toTitleCase(data[0].customer_name || '')} (${data[0].customer_phone})`
       );
       return;
     }
@@ -442,7 +443,7 @@ export default function PosBilling() {
     effectivePaid < totalMinAllowed;
 
   const fetchOldDueInfo = async (nameValue, phoneValue) => {
-    const cleanName = String(nameValue || '').trim();
+    const cleanName = toTitleCase(nameValue || '');
     const cleanPhone = String(phoneValue || '')
       .replace(/\D/g, '')
       .slice(0, 10);
@@ -466,7 +467,7 @@ export default function PosBilling() {
     const matchedCustomers = [];
     const seen = new Set();
     for (const b of data) {
-      const name = String(b.customer_name || '').trim() || 'নাম নেই';
+      const name = toTitleCase(b.customer_name || '') || 'নাম নেই';
       const phone = String(b.customer_phone || '').trim();
       const key = `${name.toLowerCase()}|${phone}`;
       if (!seen.has(key)) {
@@ -487,7 +488,7 @@ export default function PosBilling() {
       setCheckingDue(false);
       return;
     }
-    const cleanName = customerName.trim();
+    const cleanName = toTitleCase(customerName);
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
     if (!cleanPhone && cleanName.length < 2) {
       setCustomerDueAlert(null);
@@ -549,7 +550,7 @@ export default function PosBilling() {
     const finalDiscount = isDueBill ? 0 : finalDiff;
     const finalDue = isDueBill ? finalDiff : 0;
 
-    const cleanName = customerName.trim();
+    const cleanName = toTitleCase(customerName);
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
     if (isDueBill && !/^[6-9]\d{9}$/.test(cleanPhone)) {
@@ -1070,6 +1071,7 @@ export default function PosBilling() {
               placeholder="যেমন: Raju Garage"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
+              onBlur={(e) => setCustomerName(toTitleCase(e.target.value))}
               className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
                 isDueBill
                   ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
@@ -1201,7 +1203,7 @@ export default function PosBilling() {
                     key={`${c.name}-${c.phone}-${idx}`}
                     type="button"
                     onClick={() => {
-                      if (c.name && c.name !== 'নাম নেই') setCustomerName(c.name);
+                      if (c.name && c.name !== 'নাম নেই') setCustomerName(toTitleCase(c.name));
                       if (c.phone) setCustomerPhone(c.phone);
                     }}
                     className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
