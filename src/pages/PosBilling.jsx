@@ -67,6 +67,7 @@ export default function PosBilling() {
   const [customerOrders, setCustomerOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [showOrdersPanel, setShowOrdersPanel] = useState(true);
+  const [orderFilter, setOrderFilter] = useState('pending');
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [updatingOrderId, setUpdatingOrderId] = useState(null);
 
@@ -983,6 +984,12 @@ export default function PosBilling() {
     (o) => (o.status || 'pending') === 'pending'
   ).length;
 
+  const visibleOrders = customerOrders.filter((o) => {
+    const status = o.status || 'pending';
+    if (orderFilter === 'all') return true;
+    return status === orderFilter;
+  });
+
   return (
     <div className="space-y-4">
       {/* কাস্টমারদের অনলাইন অর্ডার ইনবক্স */}
@@ -994,7 +1001,28 @@ export default function PosBilling() {
               ক্যাটালগ থেকে আসা অর্ডার ({pendingOrdersCount} পেন্ডিং)
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5 text-[11px] font-bold">
+              {[
+                ['pending', 'পেন্ডিং'],
+                ['completed', 'সম্পন্ন'],
+                ['cancelled', 'বাতিল'],
+                ['all', 'সব'],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setOrderFilter(key)}
+                  className={`rounded-md px-2 py-1 ${
+                    orderFilter === key
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-emerald-900 hover:bg-emerald-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={loadCustomerOrders}
@@ -1022,13 +1050,15 @@ export default function PosBilling() {
               <p className="py-3 text-center text-xs text-slate-600">
                 অর্ডার লোড হচ্ছে...
               </p>
-            ) : customerOrders.length === 0 ? (
+            ) : visibleOrders.length === 0 ? (
               <p className="rounded-xl bg-white p-3 text-center text-xs text-slate-500">
-                এখনো কোনো কাস্টমার অর্ডার আসেনি।
+                {orderFilter === 'pending'
+                  ? 'কোনো পেন্ডিং অর্ডার নেই।'
+                  : 'এই ফিল্টারে কোনো অর্ডার নেই।'}
               </p>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                {customerOrders.map((order) => {
+                {visibleOrders.map((order) => {
                   const status = order.status || 'pending';
                   const itemsList = Array.isArray(order.items) ? order.items : [];
                   const isActive = activeOrderId === order.id;
