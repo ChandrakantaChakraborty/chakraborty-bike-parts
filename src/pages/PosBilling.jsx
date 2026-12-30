@@ -70,7 +70,7 @@ export default function PosBilling() {
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [updatingOrderId, setUpdatingOrderId] = useState(null);
 
-  // ডিউ-মুক্ত পুরনো কাস্টমার সাজেশন
+  // পুরনো কাস্টমার সাজেশন (ডিউসহ ও ডিউছাড়া)
   const [customerSuggestions, setCustomerSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
@@ -612,7 +612,7 @@ export default function PosBilling() {
     };
   };
 
-  // ডিউ না থাকলে পুরনো কাস্টমারদের (নাম + নম্বর) সাজেশন লোড
+  // পুরনো কাস্টমারদের সাজেশন (ডিউ থাকলে তাও দেখাবে, ডিউ না থাকলেও দেখাবে)
   useEffect(() => {
     const qName = customerName.trim();
     const qPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
@@ -632,7 +632,7 @@ export default function PosBilling() {
           .not('customer_name', 'is', null)
           .not('customer_phone', 'is', null)
           .order('created_at', { ascending: false })
-          .limit(120);
+          .limit(150);
 
         if (qPhone.length >= 3) {
           query = query.ilike('customer_phone', `%${qPhone}%`);
@@ -643,8 +643,7 @@ export default function PosBilling() {
         const { data, error: sugErr } = await query;
         if (cancelled || sugErr || !data) return;
 
-        // ফোন/নামের ভিত্তিতে মোট due হিসাব
-        const dueByKey = new Map();
+        const dueByPhone = new Map();
         const customersMap = new Map();
 
         for (const row of data) {
@@ -653,8 +652,8 @@ export default function PosBilling() {
           if (!cleanN || cleanP.length < 10) continue;
 
           const key = `${cleanN.toLowerCase()}|${cleanP}`;
-          const prevDue = dueByKey.get(cleanP) || 0;
-          dueByKey.set(cleanP, prevDue + Number(row.due_amount || 0));
+          const prevDue = dueByPhone.get(cleanP) || 0;
+          dueByPhone.set(cleanP, prevDue + Number(row.due_amount || 0));
 
           if (!customersMap.has(key)) {
             customersMap.set(key, {
@@ -665,9 +664,11 @@ export default function PosBilling() {
           }
         }
 
-        // শুধু যাদের কোনো ডিউ নেই (due <= 0) তাদেরই সাজেশনে রাখা
-        const noDueList = Array.from(customersMap.values())
-          .filter((c) => (dueByKey.get(c.phone) || 0) <= 0)
+        const matchedList = Array.from(customersMap.values())
+          .map((c) => ({
+            ...c,
+            dueTotal: Number((dueByPhone.get(c.phone) || 0).toFixed(2)),
+          }))
           .filter((c) => {
             const matchName =
               !qName || c.name.toLowerCase().includes(qName.toLowerCase());
@@ -677,7 +678,7 @@ export default function PosBilling() {
           .slice(0, 6);
 
         if (!cancelled) {
-          setCustomerSuggestions(noDueList);
+          setCustomerSuggestions(matchedList);
         }
       } finally {
         if (!cancelled) setLoadingSuggestions(false);
@@ -690,16 +691,13 @@ export default function PosBilling() {
     };
   }, [customerName, customerPhone]);
 
+  // Cash / UPI / Due — যেকোনো পেমেন্ট মাধ্যমেই পুরনো ডিউ থাকলে সতর্কতা দেখাবে
   useEffect(() => {
-    if (!isDueBill) {
-      setCustomerDueAlert(null);
-      setCheckingDue(false);
-      return;
-    }
     const cleanName = toTitleCase(customerName);
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
     if (!cleanPhone && cleanName.length < 2) {
       setCustomerDueAlert(null);
+      setCheckingDue(false);
       return;
     }
     let cancelled = false;
@@ -710,12 +708,12 @@ export default function PosBilling() {
         setCustomerDueAlert(info);
         setCheckingDue(false);
       }
-    }, 300);
+    }, 280);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isDueBill, customerName, customerPhone]);
+  }, [customerName, customerPhone]);
 
   const handleCheckout = async (e) => {
     e.preventDefault();
@@ -1509,12 +1507,12 @@ export default function PosBilling() {
               />
             </div>
 
-            {/* ডিউ না থাকলে পুরনো কাস্টমার সাজেশন */}
-            {showSuggestions && !customerDueAlert && (
+            {/* পুরনো কাস্টমার সাজেশন (ডিউ থাকলে লাল ব্যাজ, না থাকলে সবুজ ব্যাজ) */}
+            {showSuggestions && (customerName.trim() || customerPhone.trim()) && (
               <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2 shadow-sm">
                 <div className="mb-1 flex items-center justify-between px-1">
                   <span className="text-[11px] font-bold text-blue-900">
-                    আগের কাস্টমার (ডিউ নেই)
+                    আগের কাস্টমার সাজেশন
                   </span>
                   <button
                     type="button"
@@ -1530,7 +1528,7 @@ export default function PosBilling() {
                   </p>
                 ) : customerSuggestions.length === 0 ? (
                   <p className="px-2 py-1 text-[11px] text-slate-500">
-                    মিলছে এমন ডিউ-মুক্ত কাস্টমার নেই।
+                    মিলছে এমন আগের কাস্টমার পাওয়া যায়নি।
                   </p>
                 ) : (
                   <div className="space-y-1">
@@ -1543,14 +1541,27 @@ export default function PosBilling() {
                           setCustomerPhone(c.phone);
                           setShowSuggestions(false);
                         }}
-                        className="flex w-full items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-left text-xs hover:bg-blue-100/70"
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                          c.dueTotal > 0
+                            ? 'border border-rose-200 bg-rose-50 hover:bg-rose-100/80'
+                            : 'bg-white hover:bg-blue-100/70'
+                        }`}
                       >
-                        <span className="font-bold text-slate-900">
-                          {c.name}
-                        </span>
-                        <span className="font-semibold text-blue-700">
-                          {c.phone}
-                        </span>
+                        <div>
+                          <p className="font-bold text-slate-900">{c.name}</p>
+                          <p className="text-[11px] font-medium text-slate-600">
+                            {c.phone}
+                          </p>
+                        </div>
+                        {c.dueTotal > 0 ? (
+                          <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            ₹{c.dueTotal} ডিউ আছে
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            ডিউ নেই
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -1636,21 +1647,23 @@ export default function PosBilling() {
             </div>
           )}
 
-          {isDueBill && checkingDue && (
+          {checkingDue && (
             <p className="text-xs text-slate-500">পুরনো ডিউ যাচাই হচ্ছে...</p>
           )}
 
-          {isDueBill && customerDueAlert && (
-            <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+          {/* Cash, UPI বা Due — যেকোনো মোডেই পুরনো ডিউ থাকলে সতর্কতা দেখাবে */}
+          {customerDueAlert && (
+            <div className="space-y-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
               <p className="font-semibold">
-                সতর্কতা!{' '}
+                ⚠️ সতর্কতা!{' '}
                 {customerDueAlert.customers?.length
                   ? customerDueAlert.customers
                       .map((c) => (c.phone ? `${c.name} (${c.phone})` : c.name))
                       .join(', ')
                   : 'এই কাস্টমারের'}{' '}
                 — আগে থেকেই ₹{customerDueAlert.total} ডিউ আছে (
-                {customerDueAlert.billsCount}টি বিল) — আবার ডিউ দিচ্ছেন!
+                {customerDueAlert.billsCount}টি বিল)
+                {isDueBill ? ' — আবার ডিউ দিচ্ছেন!' : ' (নগদ/UPI বিল করছেন)'}
               </p>
               {customerDueAlert.customers?.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -1662,6 +1675,7 @@ export default function PosBilling() {
                         if (c.name && c.name !== 'নাম নেই')
                           setCustomerName(toTitleCase(c.name));
                         if (c.phone) setCustomerPhone(c.phone);
+                        setShowSuggestions(false);
                       }}
                       className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
                     >
