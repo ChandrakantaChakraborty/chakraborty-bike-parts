@@ -29,6 +29,7 @@ import CustomerCatalog from './pages/CustomerCatalog';
 import {
   DUE_SORT_OPTIONS,
   getDueLedger,
+  settleCustomerDuePayment,
   settleDuePayment,
 } from './services/auditService';
 
@@ -361,20 +362,22 @@ function BlindAuditRouteView() {
 function DueLedgerSection() {
   const [sortBy, setSortBy] = useState('oldest');
   const [search, setSearch] = useState('');
-  const [rows, setRows] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [totalDue, setTotalDue] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [openRowId, setOpenRowId] = useState(null);
-  const [payInputs, setPayInputs] = useState({});
-  const [payMethods, setPayMethods] = useState({});
-  const [savingId, setSavingId] = useState(null);
+  const [openCustomerKey, setOpenCustomerKey] = useState(null);
+  const [customerPayInputs, setCustomerPayInputs] = useState({});
+  const [customerPayMethods, setCustomerPayMethods] = useState({});
+  const [billPayInputs, setBillPayInputs] = useState({});
+  const [billPayMethods, setBillPayMethods] = useState({});
+  const [savingKey, setSavingKey] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
 
   const loadLedger = async (activeCheck = () => true) => {
     setLoading(true);
     const res = await getDueLedger({ sortBy, search });
     if (!activeCheck()) return;
-    setRows(res?.items || []);
+    setCustomers(res?.customers || []);
     setTotalDue(res?.totalDue || 0);
     setLoading(false);
   };
@@ -387,11 +390,37 @@ function DueLedgerSection() {
     };
   }, [sortBy, search]);
 
-  const handleSettle = async (row) => {
-    const id = row.billId;
-    const rawVal = payInputs[id] ?? row.dueAmount;
-    const method = payMethods[id] || 'cash';
-    setSavingId(id);
+  const handleSettleCustomer = async (customer) => {
+    const key = customer.customerKey;
+    const rawVal = customerPayInputs[key] ?? customer.totalDue;
+    const method = customerPayMethods[key] || 'cash';
+    setSavingKey(`cust:${key}`);
+    setStatusMsg('');
+
+    const res = await settleCustomerDuePayment({
+      entries: customer.entries || [],
+      amountPaidNow: rawVal,
+      paymentMethod: method,
+    });
+
+    setSavingKey(null);
+    if (!res.ok) {
+      setStatusMsg(res.error || 'শোধ সেভ করা যায়নি।');
+      return;
+    }
+
+    setStatusMsg(
+      `${customer.customerName}-এর ₹${res.settledNow} শোধ সেভ হয়েছে (পুরোনো বিল থেকে সমন্বিত)। বাকি: ₹${res.remainingDue}`
+    );
+    setCustomerPayInputs((prev) => ({ ...prev, [key]: '' }));
+    await loadLedger(() => true);
+  };
+
+  const handleSettleBill = async (customer, bill) => {
+    const id = bill.billId;
+    const rawVal = billPayInputs[id] ?? bill.dueAmount;
+    const method = billPayMethods[id] || 'cash';
+    setSavingKey(`bill:${id}`);
     setStatusMsg('');
 
     const res = await settleDuePayment({
@@ -400,16 +429,16 @@ function DueLedgerSection() {
       paymentMethod: method,
     });
 
-    setSavingId(null);
+    setSavingKey(null);
     if (!res.ok) {
       setStatusMsg(res.error || 'শোধ সেভ করা যায়নি।');
       return;
     }
 
     setStatusMsg(
-      `${row.customerName}-এর ₹${res.settledNow} শোধ সেভ হয়েছে। বাকি: ₹${res.remainingDue}`
+      `${customer.customerName}-এর বিল ${bill.billNumber} থেকে ₹${res.settledNow} শোধ সেভ হয়েছে। বাকি: ₹${res.remainingDue}`
     );
-    setPayInputs((prev) => ({ ...prev, [id]: '' }));
+    setBillPayInputs((prev) => ({ ...prev, [id]: '' }));
     await loadLedger(() => true);
   };
 
@@ -418,10 +447,10 @@ function DueLedgerSection() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold text-slate-900">
-            ডিউ তালিকা (মোট বাকি: ₹{totalDue})
+            ডিউ তালিকা — কাস্টমার অনুযায়ী (মোট বাকি: ₹{totalDue})
           </h3>
           <p className="text-sm text-slate-500">
-            পাশের ড্রপডাউনে কী কিনেছে দেখুন ও শোধের টাকা সেভ করুন
+            একই কাস্টমারের সব ডিউ এক কার্ডে; খুলে দেখুন কোন তারিখে কী কিনেছে, কত দিয়েছে ও কত বাকি
           </p>
         </div>
 
@@ -455,114 +484,222 @@ function DueLedgerSection() {
 
       {loading ? (
         <p className="text-sm text-slate-500">লোড হচ্ছে...</p>
-      ) : rows.length === 0 ? (
+      ) : customers.length === 0 ? (
         <p className="text-sm text-slate-500">কোনো ডিউ পাওয়া যায়নি।</p>
       ) : (
-        <div className="space-y-2">
-          {rows.map((r) => {
-            const isOpen = openRowId === r.billId;
+        <div className="space-y-3">
+          {customers.map((cust) => {
+            const isOpen = openCustomerKey === cust.customerKey;
             return (
               <div
-                key={r.billId || r.billNumber}
-                className="rounded-lg border border-slate-200 bg-slate-50/50"
+                key={cust.customerKey}
+                className="rounded-xl border border-slate-200 bg-slate-50/60"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
-                  <div className="min-w-[200px]">
-                    <p className="font-semibold text-slate-900">
-                      {r.customerName}
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      ফোন: {r.customerPhone} • বিল: {r.billNumber} •{' '}
-                      {r.createdAt
-                        ? new Date(r.createdAt).toLocaleDateString('bn-IN')
-                        : '-'}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+                  <div className="min-w-[220px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-bold text-slate-900">
+                        {cust.customerName}
+                      </p>
+                      <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                        {cust.billCount}টি বিল
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      ফোন: {cust.customerPhone} • মোট কেনা: ₹{cust.totalPurchase} •
+                      জমা: ₹{cust.totalPaid}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-3">
                     <span className="font-bold text-rose-600">
-                      বাকি ₹{r.dueAmount}
+                      মোট বাকি ₹{cust.totalDue}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setOpenRowId(isOpen ? null : r.billId)}
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                      onClick={() =>
+                        setOpenCustomerKey(isOpen ? null : cust.customerKey)
+                      }
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
                     >
-                      {isOpen ? '▾ বন্ধ' : '▸ বিবরণ ও শোধ'}
+                      {isOpen ? '▾ বন্ধ' : '▸ তারিখ অনুযায়ী বিবরণ ও শোধ'}
                     </button>
                   </div>
                 </div>
 
                 {isOpen && (
-                  <div className="space-y-3 border-t border-slate-200 bg-white px-3 py-3 text-sm">
-                    <div>
-                      <p className="mb-1 text-xs font-semibold text-slate-500">
-                        কী কী কিনেছে (কয়টা করে):
+                  <div className="space-y-4 border-t border-slate-200 bg-white px-4 py-4 text-sm">
+                    {/* কাস্টমারের মোট শোধ (পুরোনো বিল থেকে FIFO) */}
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+                      <p className="mb-2 text-xs font-semibold text-emerald-900">
+                        একসাথে মোট শোধ নিন (পুরোনো বিল থেকে স্বয়ংক্রিয়ভাবে কাটবে):
                       </p>
-                      {r.items?.length ? (
-                        <ul className="list-disc space-y-0.5 pl-5 text-slate-800">
-                          {r.items.map((it, idx) => (
-                            <li key={idx}>
-                              {it.part_name || `Part #${it.part_id}`} —{' '}
-                              <strong>{it.qty ?? it.quantity ?? 1}</strong> পিস
-                              {it.unit_price ? ` (₹${it.unit_price}/পিস)` : ''}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-xs text-slate-500">{r.itemsSummary}</p>
-                      )}
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div>
+                          <label className="mb-1 block text-xs text-slate-600">
+                            টাকার পরিমাণ (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max={cust.totalDue}
+                            step="0.01"
+                            placeholder={`${cust.totalDue}`}
+                            value={customerPayInputs[cust.customerKey] ?? ''}
+                            onChange={(e) =>
+                              setCustomerPayInputs((prev) => ({
+                                ...prev,
+                                [cust.customerKey]: e.target.value,
+                              }))
+                            }
+                            className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs text-slate-600">
+                            মাধ্যম
+                          </label>
+                          <select
+                            value={customerPayMethods[cust.customerKey] || 'cash'}
+                            onChange={(e) =>
+                              setCustomerPayMethods((prev) => ({
+                                ...prev,
+                                [cust.customerKey]: e.target.value,
+                              }))
+                            }
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                          >
+                            <option value="cash">Cash</option>
+                            <option value="upi">UPI</option>
+                          </select>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={savingKey === `cust:${cust.customerKey}`}
+                          onClick={() => handleSettleCustomer(cust)}
+                          className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {savingKey === `cust:${cust.customerKey}`
+                            ? 'সেভ হচ্ছে...'
+                            : 'মোট শোধ সেভ করুন'}
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-600">
-                          কত টাকা শোধ করলো (₹)
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          max={r.dueAmount}
-                          step="0.01"
-                          placeholder={`${r.dueAmount}`}
-                          value={payInputs[r.billId] ?? ''}
-                          onChange={(e) =>
-                            setPayInputs((prev) => ({
-                              ...prev,
-                              [r.billId]: e.target.value,
-                            }))
-                          }
-                          className="w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-xs text-slate-600">
-                          মাধ্যম
-                        </label>
-                        <select
-                          value={payMethods[r.billId] || 'cash'}
-                          onChange={(e) =>
-                            setPayMethods((prev) => ({
-                              ...prev,
-                              [r.billId]: e.target.value,
-                            }))
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                    {/* তারিখ অনুযায়ী (Date-wise) ভাগ */}
+                    <div className="space-y-3">
+                      {(cust.dateGroups || []).map((dg) => (
+                        <div
+                          key={dg.dateKey}
+                          className="rounded-lg border border-slate-200 bg-slate-50/40 p-3"
                         >
-                          <option value="cash">Cash</option>
-                          <option value="upi">UPI</option>
-                        </select>
-                      </div>
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                            <span className="text-xs font-bold text-slate-800">
+                              তারিখ: {dg.dateLabel}
+                            </span>
+                            <span className="text-xs text-slate-600">
+                              কেনা: <strong>₹{dg.totalPurchase}</strong> • দেওয়া:{' '}
+                              <strong>₹{dg.totalPaid}</strong> • বাকি:{' '}
+                              <strong className="text-rose-600">₹{dg.totalDue}</strong>
+                            </span>
+                          </div>
 
-                      <button
-                        type="button"
-                        disabled={savingId === r.billId}
-                        onClick={() => handleSettle(r)}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        {savingId === r.billId ? 'সেভ হচ্ছে...' : 'শোধ সেভ করুন'}
-                      </button>
+                          <div className="space-y-2.5">
+                            {dg.bills.map((bill) => (
+                              <div
+                                key={bill.billId || bill.billNumber}
+                                className="rounded-md border border-slate-200 bg-white p-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-slate-800">
+                                    বিল: {bill.billNumber}
+                                  </span>
+                                  <span className="text-slate-600">
+                                    মোট: ₹{bill.totalAmount} • জমা: ₹{bill.paidAmount} •
+                                    বাকি: <strong className="text-rose-600">₹{bill.dueAmount}</strong>
+                                  </span>
+                                </div>
+
+                                <div className="mt-1.5">
+                                  <p className="text-[11px] font-semibold text-slate-500">
+                                    কী কী কিনেছে:
+                                  </p>
+                                  {bill.items?.length ? (
+                                    <ul className="list-disc space-y-0.5 pl-5 text-xs text-slate-800">
+                                      {bill.items.map((it, idx) => (
+                                        <li key={idx}>
+                                          {it.part_name || `Part #${it.part_id}`} —{' '}
+                                          <strong>{it.qty ?? it.quantity ?? 1}</strong> পিস
+                                          {it.unit_price ? ` (₹${it.unit_price}/পিস)` : ''}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <p className="text-xs text-slate-500">
+                                      {bill.itemsSummary}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="mt-2.5 flex flex-wrap items-end gap-2">
+                                  <div>
+                                    <label className="mb-0.5 block text-[11px] text-slate-600">
+                                      এই বিলের শোধ (₹)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      max={bill.dueAmount}
+                                      step="0.01"
+                                      placeholder={`${bill.dueAmount}`}
+                                      value={billPayInputs[bill.billId] ?? ''}
+                                      onChange={(e) =>
+                                        setBillPayInputs((prev) => ({
+                                          ...prev,
+                                          [bill.billId]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-32 rounded-lg border border-slate-300 px-2 py-1 text-xs"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="mb-0.5 block text-[11px] text-slate-600">
+                                      মাধ্যম
+                                    </label>
+                                    <select
+                                      value={billPayMethods[bill.billId] || 'cash'}
+                                      onChange={(e) =>
+                                        setBillPayMethods((prev) => ({
+                                          ...prev,
+                                          [bill.billId]: e.target.value,
+                                        }))
+                                      }
+                                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                                    >
+                                      <option value="cash">Cash</option>
+                                      <option value="upi">UPI</option>
+                                    </select>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={savingKey === `bill:${bill.billId}`}
+                                    onClick={() => handleSettleBill(cust, bill)}
+                                    className="rounded-lg bg-slate-800 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50"
+                                  >
+                                    {savingKey === `bill:${bill.billId}`
+                                      ? 'সেভ হচ্ছে...'
+                                      : 'এই বিলের শোধ সেভ'}
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
