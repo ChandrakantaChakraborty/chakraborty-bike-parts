@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
 
-const SHOP_BRAND = {
+export const SHOP_BRAND = {
   name: 'চক্রবর্তী বাইক পার্টস',
-  subtitle: 'Chakraborty Bike Parts — Genuine Spare Parts & POS',
+  englishName: 'CHAKRABORTY BIKE PARTS',
   ownerPhone: '9732773377',
 };
 
@@ -29,11 +29,12 @@ export function buildBillTextMessage(bill = {}) {
   });
 
   const dateStr = bill.createdAt
-    ? new Date(bill.createdAt).toLocaleDateString('bn-IN')
-    : new Date().toLocaleDateString('bn-IN');
+    ? new Date(bill.createdAt).toLocaleDateString('en-IN')
+    : new Date().toLocaleDateString('en-IN');
 
   return [
     `*${SHOP_BRAND.name}*`,
+    `${SHOP_BRAND.englishName}`,
     `হেল্পলাইন: ${SHOP_BRAND.ownerPhone}`,
     `────────────────────`,
     `বিল নং: ${bill.billNumber || bill.billId || '-'}`,
@@ -44,6 +45,9 @@ export function buildBillTextMessage(bill = {}) {
     `────────────────────`,
     `মোট বিল: *${formatMoney(bill.totalAmount)}*`,
     `জমা: ${formatMoney(bill.paidAmount)}`,
+    Number(bill.discountAmount || 0) > 0
+      ? `ছাড়: ${formatMoney(bill.discountAmount)}`
+      : '',
     `বাকি (Due): *${formatMoney(bill.dueAmount)}*`,
     `ধন্যবাদ!`,
   ]
@@ -92,29 +96,33 @@ export function createBrandedBillPdfBlob(bill = {}) {
   const margin = 40;
   let y = 50;
 
-  // Top branding banner
   doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, 595, 92, 'F');
+  doc.rect(0, 0, 595, 96, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(18);
-  doc.text('CHAKRABORTY BIKE PARTS', margin, 38);
+  doc.text(SHOP_BRAND.englishName, margin, 38);
+  doc.setFontSize(11);
+  doc.text(`${SHOP_BRAND.name} | Helpline: ${SHOP_BRAND.ownerPhone}`, margin, 60);
   doc.setFontSize(10);
-  doc.text(`${SHOP_BRAND.name} | Helpline: ${SHOP_BRAND.ownerPhone}`, margin, 58);
-  doc.text('Tax / Estimate Invoice Copy', margin, 74);
+  doc.text('Customer Invoice / Bill Copy', margin, 78);
 
   doc.setTextColor(15, 23, 42);
-  y = 122;
+  y = 126;
   doc.setFontSize(11);
   doc.text(`Invoice: ${bill.billNumber || bill.billId || '-'}`, margin, y);
   doc.text(
-    `Date: ${bill.createdAt ? new Date(bill.createdAt).toLocaleString('en-IN') : new Date().toLocaleString('en-IN')}`,
-    320,
+    `Date: ${
+      bill.createdAt
+        ? new Date(bill.createdAt).toLocaleString('en-IN')
+        : new Date().toLocaleString('en-IN')
+    }`,
+    310,
     y
   );
 
   y += 20;
   doc.text(`Customer: ${bill.customerName || 'Walk-in Customer'}`, margin, y);
-  doc.text(`Phone: ${bill.customerPhone || '-'}`, 320, y);
+  doc.text(`Phone: ${bill.customerPhone || '-'}`, 310, y);
 
   y += 26;
   doc.setDrawColor(203, 213, 225);
@@ -152,20 +160,115 @@ export function createBrandedBillPdfBlob(bill = {}) {
   y += 22;
   doc.setFontSize(12);
   doc.text(`Total: Rs. ${Number(bill.totalAmount || 0)}`, margin, y);
-  doc.text(`Paid: Rs. ${Number(bill.paidAmount || 0)}`, 220, y);
-  doc.text(`Due: Rs. ${Number(bill.dueAmount || 0)}`, 390, y);
+  doc.text(`Paid: Rs. ${Number(bill.paidAmount || 0)}`, 190, y);
+  doc.text(`Discount: Rs. ${Number(bill.discountAmount || 0)}`, 315, y);
+  doc.text(`Due: Rs. ${Number(bill.dueAmount || 0)}`, 465, y);
 
   return doc.output('blob');
 }
 
-export async function shareBrandedPdfOrFallback({
+export function createBrandedBillImageBlob(bill = {}) {
+  const width = 900;
+  const items = Array.isArray(bill.items) ? bill.items : [];
+  const height = Math.max(560, 320 + items.length * 46);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, width, height);
+
+  // Header banner
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, width, 130);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText(SHOP_BRAND.name, 40, 56);
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(
+    `${SHOP_BRAND.englishName}  |  হেল্পলাইন: ${SHOP_BRAND.ownerPhone}`,
+    40,
+    96
+  );
+
+  // Meta
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`বিল নং: ${bill.billNumber || '-'}`, 40, 175);
+  ctx.font = '18px sans-serif';
+  ctx.fillText(
+    `তারিখ: ${
+      bill.createdAt
+        ? new Date(bill.createdAt).toLocaleDateString('en-IN')
+        : new Date().toLocaleDateString('en-IN')
+    }`,
+    520,
+    175
+  );
+  ctx.fillText(`কাস্টমার: ${bill.customerName || 'Walk-in Customer'}`, 40, 212);
+  ctx.fillText(`ফোন: ${bill.customerPhone || '-'}`, 520, 212);
+
+  // Divider
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(40, 240);
+  ctx.lineTo(width - 40, 240);
+  ctx.stroke();
+
+  let y = 282;
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('পার্টস', 40, y);
+  ctx.fillText('পরিমাণ', 540, y);
+  ctx.fillText('দাম', 720, y);
+  y += 34;
+
+  ctx.font = '18px sans-serif';
+  items.forEach((it, idx) => {
+    const name = `${idx + 1}. ${it.part_name || it.name || 'Part'}`;
+    const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
+    const total = Number(it.line_total ?? qty * Number(it.unit_price ?? it.price ?? 0)) || 0;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(name.slice(0, 42), 40, y);
+    ctx.fillText(`${qty}`, 560, y);
+    ctx.fillText(`₹${total}`, 720, y);
+    y += 42;
+  });
+
+  // Totals box
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(40, y + 12, width - 80, 110);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeRect(40, y + 12, width - 80, 110);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 21px sans-serif';
+  ctx.fillText(`মোট: ₹${Number(bill.totalAmount || 0)}`, 65, y + 55);
+  ctx.fillText(`জমা: ₹${Number(bill.paidAmount || 0)}`, 290, y + 55);
+  ctx.fillStyle = '#be123c';
+  ctx.fillText(`বাকি: ₹${Number(bill.dueAmount || 0)}`, 540, y + 55);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '16px sans-serif';
+  ctx.fillText(`ছাড়: ₹${Number(bill.discountAmount || 0)}  •  ধন্যবাদ`, 65, y + 96);
+
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), 'image/png');
+  });
+}
+
+export async function shareFileOrFallback({
   phone,
   textMessage,
-  pdfBlob,
-  fileName = 'bill.pdf',
+  blob,
+  fileName,
+  mimeType,
 }) {
   try {
-    const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
+    const file = new File([blob], fileName, { type: mimeType });
     if (
       typeof navigator !== 'undefined' &&
       navigator.canShare &&
@@ -178,12 +281,11 @@ export async function shareBrandedPdfOrFallback({
       });
       return { ok: true, mode: 'file-share' };
     }
-  } catch (_) {
-    // User cancelled or browser doesn't support file share -> fallback below
+  } catch {
+    // Fallback below
   }
 
-  // Fallback: download PDF + open WhatsApp text
-  const blobUrl = URL.createObjectURL(pdfBlob);
+  const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = blobUrl;
   a.download = fileName;
