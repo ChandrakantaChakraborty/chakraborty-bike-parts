@@ -33,6 +33,10 @@ import {
   settleCustomerDuePayment,
   settleDuePayment,
 } from './services/auditService';
+import {
+  buildCustomerDueTextMessage,
+  openWhatsAppText,
+} from './services/whatsappShareService';
 
 const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
 const PUBLIC_PATHS = new Set(['/catalog']);
@@ -577,6 +581,21 @@ function DueLedgerSection() {
                           {savingKey === `cust:${cust.customerKey}`
                             ? 'সেভ হচ্ছে...'
                             : 'মোট শোধ সেভ করুন'}
+                        </button>
+                      </div>
+
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openWhatsAppText(
+                              cust.customerPhone,
+                              buildCustomerDueTextMessage(cust)
+                            )
+                          }
+                          className="rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          WhatsApp-এ ডিউ বিবরণ পাঠান
                         </button>
                       </div>
                     </div>
