@@ -161,12 +161,18 @@ export default function CustomerCatalog() {
       return;
     }
 
+    const orderRefId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `ORD-${Date.now()}`;
+
     setSubmittingOrder(true);
     try {
-      const { data, error: insErr } = await supabase
+      const { error: insErr } = await supabase
         .from('customer_orders')
         .insert([
           {
+            id: orderRefId,
             customer_name: cleanName,
             customer_phone: cleanPhone,
             notes: customerNote.trim() || null,
@@ -174,19 +180,18 @@ export default function CustomerCatalog() {
             estimated_total: estimatedTotal,
             status: 'pending',
           },
-        ])
-        .select()
-        .single();
+        ]);
 
       if (insErr) throw insErr;
 
       setOrderSuccess(
-        `অর্ডার #${String(data.id).slice(0, 8)} জমা হয়েছে! দোকান থেকে কনফার্ম করা হবে।`
+        `অর্ডার #${String(orderRefId).slice(0, 8)} জমা হয়েছে! দোকান থেকে কনফার্ম করা হবে।`
       );
       setOrderCart([]);
       setCustomerName('');
       setCustomerPhone('');
       setCustomerNote('');
+      setDrawerOpen(false);
     } catch (err) {
       setOrderError(
         err?.message || 'অর্ডার জমা দেওয়া যায়নি। Supabase-এ customer_orders টেবিল আছে কি না যাচাই করুন।'
@@ -555,7 +560,7 @@ export default function CustomerCatalog() {
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     onBlur={(e) => setCustomerName(toTitleCase(e.target.value))}
-                    placeholder="যেমন: Raju Garage"
+                    placeholder=""
                     className="w-full rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-400"
                   />
                 </div>
@@ -572,7 +577,7 @@ export default function CustomerCatalog() {
                     onChange={(e) =>
                       setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
                     }
-                    placeholder="যেমন: 9830012345"
+                    placeholder=""
                     className="w-full rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-400"
                   />
                 </div>
