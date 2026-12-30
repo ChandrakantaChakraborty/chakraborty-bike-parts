@@ -335,7 +335,7 @@ export default function PosBilling() {
     }
   };
 
-  const handleUpdateOrderStatus = async (orderId, nextStatus) => {
+  const handleUpdateOrderStatus = async (orderId, nextStatus, orderObj = null) => {
     setUpdatingOrderId(orderId);
     setError('');
     const { error: updErr } = await supabase
@@ -350,6 +350,18 @@ export default function PosBilling() {
         prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
       );
       setMessage(`অর্ডার #${String(orderId).slice(0, 8)} → ${nextStatus}`);
+
+      if (nextStatus === 'cancelled' && orderObj) {
+        const phone = normalizeIndianPhone(orderObj.customer_phone);
+        if (phone) {
+          const text = `নমস্কার ${toTitleCase(orderObj.customer_name || 'গ্রাহক')}, চক্রবর্তী বাইক পার্টস থেকে বলছি। দুঃখিত, আপনার অর্ডার #${String(orderId).slice(0, 8)} বাতিল করা হয়েছে। বিস্তারিত জানতে কল বা মেসেজ করুন।`;
+          window.open(
+            `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`,
+            '_blank',
+            'noopener,noreferrer'
+          );
+        }
+      }
     }
     setUpdatingOrderId(null);
   };
@@ -1114,7 +1126,7 @@ export default function PosBilling() {
                               type="button"
                               disabled={updatingOrderId === order.id}
                               onClick={() =>
-                                handleUpdateOrderStatus(order.id, 'completed')
+                                handleUpdateOrderStatus(order.id, 'completed', order)
                               }
                               className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
                             >
@@ -1126,7 +1138,7 @@ export default function PosBilling() {
                               type="button"
                               disabled={updatingOrderId === order.id}
                               onClick={() =>
-                                handleUpdateOrderStatus(order.id, 'cancelled')
+                                handleUpdateOrderStatus(order.id, 'cancelled', order)
                               }
                               className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
                             >
