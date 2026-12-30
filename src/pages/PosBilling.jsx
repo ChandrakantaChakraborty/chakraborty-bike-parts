@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   MessageCircle,
   Minus,
+  Phone,
   Plus,
   Receipt,
   RefreshCw,
@@ -69,10 +70,16 @@ export default function PosBilling() {
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [updatingOrderId, setUpdatingOrderId] = useState(null);
 
+  // ডিউ-মুক্ত পুরনো কাস্টমার সাজেশন
+  const [customerSuggestions, setCustomerSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+
   const scannerRef = useRef(null);
   const isMountedRef = useRef(true);
   const scanLockRef = useRef(false);
   const fileInputRef = useRef(null);
+  const customerBoxRef = useRef(null);
   const scannerContainerId = 'pos-qr-scanner';
 
   const loadParts = async () => {
@@ -134,11 +141,21 @@ export default function PosBilling() {
     const handleVisibilityChange = () => {
       if (document.hidden) stopScanner();
     };
+    const handleOutsideClick = (e) => {
+      if (
+        customerBoxRef.current &&
+        !customerBoxRef.current.contains(e.target)
+      ) {
+        setShowSuggestions(false);
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('mousedown', handleOutsideClick);
     return () => {
       isMountedRef.current = false;
       supabase.removeChannel(channel);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('mousedown', handleOutsideClick);
       stopSafeScanner(scannerRef.current);
       scannerRef.current = null;
     };
@@ -305,6 +322,7 @@ export default function PosBilling() {
     setCustomerPhone(normalizeIndianPhone(order.customer_phone || ''));
     setActiveOrderId(order.id);
     setCart(nextCart);
+    setShowSuggestions(false);
 
     if (skippedNames.length > 0) {
       setError(
@@ -594,6 +612,84 @@ export default function PosBilling() {
     };
   };
 
+  // ডিউ না থাকলে পুরনো কাস্টমারদের (নাম + নম্বর) সাজেশন লোড
+  useEffect(() => {
+    const qName = customerName.trim();
+    const qPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
+
+    if (!qName && !qPhone) {
+      setCustomerSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLoadingSuggestions(true);
+      try {
+        let query = supabase
+          .from('bills')
+          .select('customer_name, customer_phone, due_amount, created_at')
+          .not('customer_name', 'is', null)
+          .not('customer_phone', 'is', null)
+          .order('created_at', { ascending: false })
+          .limit(120);
+
+        if (qPhone.length >= 3) {
+          query = query.ilike('customer_phone', `%${qPhone}%`);
+        } else if (qName.length >= 1) {
+          query = query.ilike('customer_name', `%${qName}%`);
+        }
+
+        const { data, error: sugErr } = await query;
+        if (cancelled || sugErr || !data) return;
+
+        // ফোন/নামের ভিত্তিতে মোট due হিসাব
+        const dueByKey = new Map();
+        const customersMap = new Map();
+
+        for (const row of data) {
+          const cleanN = toTitleCase(row.customer_name || '');
+          const cleanP = normalizeIndianPhone(row.customer_phone || '');
+          if (!cleanN || cleanP.length < 10) continue;
+
+          const key = `${cleanN.toLowerCase()}|${cleanP}`;
+          const prevDue = dueByKey.get(cleanP) || 0;
+          dueByKey.set(cleanP, prevDue + Number(row.due_amount || 0));
+
+          if (!customersMap.has(key)) {
+            customersMap.set(key, {
+              name: cleanN,
+              phone: cleanP,
+              lastBillAt: row.created_at,
+            });
+          }
+        }
+
+        // শুধু যাদের কোনো ডিউ নেই (due <= 0) তাদেরই সাজেশনে রাখা
+        const noDueList = Array.from(customersMap.values())
+          .filter((c) => (dueByKey.get(c.phone) || 0) <= 0)
+          .filter((c) => {
+            const matchName =
+              !qName || c.name.toLowerCase().includes(qName.toLowerCase());
+            const matchPhone = !qPhone || c.phone.includes(qPhone);
+            return matchName && matchPhone;
+          })
+          .slice(0, 6);
+
+        if (!cancelled) {
+          setCustomerSuggestions(noDueList);
+        }
+      } finally {
+        if (!cancelled) setLoadingSuggestions(false);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [customerName, customerPhone]);
+
   useEffect(() => {
     if (!isDueBill) {
       setCustomerDueAlert(null);
@@ -801,6 +897,7 @@ export default function PosBilling() {
       setAdminPinApproved(false);
       setCustomerDueAlert(null);
       setActiveOrderId(null);
+      setShowSuggestions(false);
       setMessage(
         `বিল ${billNumber} সেভ হয়েছে (মোট: ₹${finalTotal}, ছাড়: ₹${finalDiscount}, বাকি: ₹${finalDue})।`
       );
@@ -925,6 +1022,7 @@ export default function PosBilling() {
                   const status = order.status || 'pending';
                   const itemsList = Array.isArray(order.items) ? order.items : [];
                   const isActive = activeOrderId === order.id;
+                  const cleanOrderPhone = normalizeIndianPhone(order.customer_phone);
 
                   return (
                     <div
@@ -994,8 +1092,17 @@ export default function PosBilling() {
                           >
                             কার্টে লোড করুন
                           </button>
+                          {cleanOrderPhone && (
+                            <a
+                              href={`tel:+91${cleanOrderPhone}`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+                            >
+                              <Phone className="h-3 w-3" />
+                              কল
+                            </a>
+                          )}
                           <a
-                            href={`https://wa.me/91${order.customer_phone}?text=${encodeURIComponent(
+                            href={`https://wa.me/91${cleanOrderPhone}?text=${encodeURIComponent(
                               `নমস্কার ${order.customer_name}, চক্রবর্তী বাইক পার্টস থেকে বলছি। আপনার অর্ডার (#${String(order.id).slice(0, 8)}) পেয়েছি।`
                             )}`}
                             target="_blank"
@@ -1354,7 +1461,7 @@ export default function PosBilling() {
             </div>
           )}
 
-          <div className="space-y-3">
+          <div ref={customerBoxRef} className="relative space-y-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 ক্রেতা বা মিস্ত্রির নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
@@ -1363,7 +1470,11 @@ export default function PosBilling() {
                 type="text"
                 placeholder="যেমন: Raju Garage"
                 value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
+                onFocus={() => setShowSuggestions(true)}
+                onChange={(e) => {
+                  setCustomerName(e.target.value);
+                  setShowSuggestions(true);
+                }}
                 onBlur={(e) => setCustomerName(toTitleCase(e.target.value))}
                 className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
                   isDueBill
@@ -1385,9 +1496,11 @@ export default function PosBilling() {
                 required={isDueBill}
                 placeholder="যেমন: 9830012345"
                 value={customerPhone}
-                onChange={(e) =>
-                  setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
-                }
+                onFocus={() => setShowSuggestions(true)}
+                onChange={(e) => {
+                  setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                  setShowSuggestions(true);
+                }}
                 className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${
                   isDueBill
                     ? 'border-amber-500 bg-amber-50/40 focus:border-amber-600'
@@ -1395,6 +1508,55 @@ export default function PosBilling() {
                 }`}
               />
             </div>
+
+            {/* ডিউ না থাকলে পুরনো কাস্টমার সাজেশন */}
+            {showSuggestions && !customerDueAlert && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2 shadow-sm">
+                <div className="mb-1 flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold text-blue-900">
+                    আগের কাস্টমার (ডিউ নেই)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowSuggestions(false)}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                  >
+                    বন্ধ
+                  </button>
+                </div>
+                {loadingSuggestions ? (
+                  <p className="px-2 py-1 text-[11px] text-slate-500">
+                    খোঁজা হচ্ছে...
+                  </p>
+                ) : customerSuggestions.length === 0 ? (
+                  <p className="px-2 py-1 text-[11px] text-slate-500">
+                    মিলছে এমন ডিউ-মুক্ত কাস্টমার নেই।
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {customerSuggestions.map((c) => (
+                      <button
+                        key={`${c.name}-${c.phone}`}
+                        type="button"
+                        onClick={() => {
+                          setCustomerName(c.name);
+                          setCustomerPhone(c.phone);
+                          setShowSuggestions(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-left text-xs hover:bg-blue-100/70"
+                      >
+                        <span className="font-bold text-slate-900">
+                          {c.name}
+                        </span>
+                        <span className="font-semibold text-blue-700">
+                          {c.phone}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
