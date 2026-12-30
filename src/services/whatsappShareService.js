@@ -102,7 +102,7 @@ export function createBrandedBillPdfBlob(bill = {}) {
   doc.setFontSize(18);
   doc.text(SHOP_BRAND.englishName, margin, 38);
   doc.setFontSize(11);
-  doc.text(`${SHOP_BRAND.name} | Helpline: ${SHOP_BRAND.ownerPhone}`, margin, 60);
+  doc.text(`Helpline: ${SHOP_BRAND.ownerPhone}`, margin, 60);
   doc.setFontSize(10);
   doc.text('Customer Invoice / Bill Copy', margin, 78);
 
@@ -180,7 +180,6 @@ export function createBrandedBillImageBlob(bill = {}) {
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 0, width, height);
 
-  // Header banner
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, width, 130);
   ctx.fillStyle = '#ffffff';
@@ -194,7 +193,6 @@ export function createBrandedBillImageBlob(bill = {}) {
     96
   );
 
-  // Meta
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 20px sans-serif';
   ctx.fillText(`বিল নং: ${bill.billNumber || '-'}`, 40, 175);
@@ -211,7 +209,6 @@ export function createBrandedBillImageBlob(bill = {}) {
   ctx.fillText(`কাস্টমার: ${bill.customerName || 'Walk-in Customer'}`, 40, 212);
   ctx.fillText(`ফোন: ${bill.customerPhone || '-'}`, 520, 212);
 
-  // Divider
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -238,7 +235,6 @@ export function createBrandedBillImageBlob(bill = {}) {
     y += 42;
   });
 
-  // Totals box
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(40, y + 12, width - 80, 110);
   ctx.strokeStyle = '#cbd5e1';
@@ -260,13 +256,37 @@ export function createBrandedBillImageBlob(bill = {}) {
   });
 }
 
+export function downloadBlobAndOpenWhatsApp({
+  phone,
+  textMessage,
+  blob,
+  fileName,
+}) {
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+
+  openWhatsAppText(phone, textMessage);
+  return { ok: true, mode: 'download-plus-wa' };
+}
+
 export async function shareFileOrFallback({
   phone,
   textMessage,
   blob,
   fileName,
   mimeType,
+  preferDirectWhatsApp = true,
 }) {
+  if (preferDirectWhatsApp) {
+    return downloadBlobAndOpenWhatsApp({ phone, textMessage, blob, fileName });
+  }
+
   try {
     const file = new File([blob], fileName, { type: mimeType });
     if (
@@ -285,15 +305,5 @@ export async function shareFileOrFallback({
     // Fallback below
   }
 
-  const blobUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = blobUrl;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
-
-  openWhatsAppText(phone, textMessage);
-  return { ok: true, mode: 'download-plus-wa' };
+  return downloadBlobAndOpenWhatsApp({ phone, textMessage, blob, fileName });
 }
