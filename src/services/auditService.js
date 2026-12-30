@@ -60,9 +60,9 @@ export const APP_SECTIONS_MAP = [
     file: 'src/pages/AiAssistant.jsx + App.jsx (DueLedgerSection)',
     features: [
       'AI Auditor chat & profit/cost snapshot',
-      'Due Ledger with oldest/newest/highest sort & search',
-      'Per-row dropdown for purchased parts & qty',
-      'Partial/full due settlement input & save',
+      'Customer-grouped & date-wise Due Ledger with sort & search',
+      'Per-date dropdown for purchased parts, totals & due',
+      'Partial/full due settlement (FIFO or per-bill) & save',
     ],
   },
 ];
@@ -71,6 +71,33 @@ function normalizeRole(role) {
   if (!role || typeof role !== 'string') return 'staff';
   const cleaned = role.trim().toLowerCase().replace(/\s+/g, '_');
   return ROLE_ENUM_VALUES.has(cleaned) ? cleaned : 'staff';
+}
+
+function normalizePhoneKey(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+function formatDateKey(dateInput) {
+  if (!dateInput) return 'unknown-date';
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return 'unknown-date';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatDateLabel(dateInput) {
+  if (!dateInput) return 'তারিখ নেই';
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return 'তারিখ নেই';
+  return d.toLocaleDateString('bn-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
@@ -116,10 +143,15 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
           .join(', ')
       : '-';
 
+  const phoneKey = normalizePhoneKey(customerPhone);
+  const nameKey = String(customerName || 'walk-in').trim().toLowerCase();
+  const customerKey = phoneKey ? `phone:${phoneKey}` : `name:${nameKey}`;
+
   return {
     billId: bill.id ?? null,
     billNumber:
       bill.bill_number || bill.invoice_no || (bill.id ? `#${bill.id}` : '-'),
+    customerKey,
     customerName,
     customerPhone,
     paymentMethod: bill.payment_method || 'due',
@@ -127,6 +159,8 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
     paidAmount,
     dueAmount,
     createdAt,
+    dateKey: formatDateKey(createdAt),
+    dateLabel: formatDateLabel(createdAt),
     items: billItems,
     itemsSummary,
   };
@@ -311,6 +345,117 @@ export function sortDueEntries(entries = [], sortBy = 'highest') {
   return list.sort((a, b) => (b.dueAmount || 0) - (a.dueAmount || 0));
 }
 
+export function groupDueEntriesByCustomer(entries = [], sortBy = 'highest') {
+  const map = new Map();
+
+  for (const entry of entries) {
+    const key = entry.customerKey;
+    const existing = map.get(key);
+
+    if (!existing) {
+      map.set(key, {
+        customerKey: key,
+        customerName: entry.customerName,
+        customerPhone: entry.customerPhone,
+        totalPurchase: entry.totalAmount || 0,
+        totalPaid: entry.paidAmount || 0,
+        totalDue: entry.dueAmount || 0,
+        billCount: 1,
+        oldestCreatedAt: entry.createdAt,
+        newestCreatedAt: entry.createdAt,
+        entries: [entry],
+        dateGroups: [],
+      });
+    } else {
+      existing.totalPurchase += entry.totalAmount || 0;
+      existing.totalPaid += entry.paidAmount || 0;
+      existing.totalDue += entry.dueAmount || 0;
+      existing.billCount += 1;
+
+      if (
+        entry.createdAt &&
+        (!existing.oldestCreatedAt ||
+          new Date(entry.createdAt) < new Date(existing.oldestCreatedAt))
+      ) {
+        existing.oldestCreatedAt = entry.createdAt;
+      }
+
+      if (
+        entry.createdAt &&
+        (!existing.newestCreatedAt ||
+          new Date(entry.createdAt) > new Date(existing.newestCreatedAt))
+      ) {
+        existing.newestCreatedAt = entry.createdAt;
+      }
+
+      if (existing.customerPhone === '-' && entry.customerPhone !== '-') {
+        existing.customerPhone = entry.customerPhone;
+      }
+
+      existing.entries.push(entry);
+    }
+  }
+
+  const groups = Array.from(map.values()).map((group) => {
+    const sortedEntries = sortDueEntries(
+      group.entries,
+      sortBy === 'highest' ? 'oldest' : sortBy
+    );
+
+    const dateMap = new Map();
+    for (const item of sortedEntries) {
+      const dk = item.dateKey || 'unknown-date';
+      const dg = dateMap.get(dk);
+      if (!dg) {
+        dateMap.set(dk, {
+          dateKey: dk,
+          dateLabel: item.dateLabel,
+          totalPurchase: item.totalAmount || 0,
+          totalPaid: item.paidAmount || 0,
+          totalDue: item.dueAmount || 0,
+          bills: [item],
+        });
+      } else {
+        dg.totalPurchase += item.totalAmount || 0;
+        dg.totalPaid += item.paidAmount || 0;
+        dg.totalDue += item.dueAmount || 0;
+        dg.bills.push(item);
+      }
+    }
+
+    const dateGroups = Array.from(dateMap.values()).sort((a, b) => {
+      if (sortBy === 'newest') {
+        return b.dateKey.localeCompare(a.dateKey);
+      }
+      return a.dateKey.localeCompare(b.dateKey);
+    });
+
+    return {
+      ...group,
+      entries: sortedEntries,
+      dateGroups,
+    };
+  });
+
+  if (sortBy === 'oldest') {
+    return groups.sort(
+      (a, b) =>
+        new Date(a.oldestCreatedAt || 0).getTime() -
+        new Date(b.oldestCreatedAt || 0).getTime()
+    );
+  }
+
+  if (sortBy === 'newest') {
+    return groups.sort(
+      (a, b) =>
+        new Date(b.newestCreatedAt || 0).getTime() -
+        new Date(a.newestCreatedAt || 0).getTime()
+    );
+  }
+
+  return groups.sort((a, b) => (b.totalDue || 0) - (a.totalDue || 0));
+}
+
 export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
   const { data: bills, error } = await supabase
     .from('bills')
@@ -320,7 +465,7 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
 
   if (error) {
     console.error('Failed to fetch due ledger:', error.message);
-    return { items: [], totalDue: 0 };
+    return { items: [], customers: [], totalDue: 0 };
   }
 
   const billIds = (bills || []).map((b) => b.id).filter(Boolean);
@@ -358,10 +503,12 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
     });
 
   const sortedItems = sortDueEntries(dueItems, sortBy);
+  const customers = groupDueEntriesByCustomer(dueItems, sortBy);
   const totalDue = sortedItems.reduce((sum, item) => sum + item.dueAmount, 0);
 
   return {
     items: sortedItems,
+    customers,
     totalDue,
   };
 }
@@ -433,6 +580,64 @@ export async function settleDuePayment({
   return { ok: true, bill: updated, settledNow: appliedPay, remainingDue: nextDue };
 }
 
+export async function settleCustomerDuePayment({
+  entries = [],
+  amountPaidNow,
+  paymentMethod = 'cash',
+}) {
+  const payAmt = Number(amountPaidNow);
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, error: 'শোধ করার মতো কোনো বিল পাওয়া যায়নি।' };
+  }
+  if (!Number.isFinite(payAmt) || payAmt <= 0) {
+    return { ok: false, error: 'সঠিক শোধের পরিমাণ দিন।' };
+  }
+
+  // Oldest bill first (FIFO)
+  const ordered = [...entries].sort(
+    (a, b) =>
+      new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+  );
+
+  let remainingToApply = payAmt;
+  let totalSettledNow = 0;
+
+  for (const entry of ordered) {
+    if (remainingToApply <= 0) break;
+    const due = Number(entry.dueAmount || 0);
+    if (due <= 0 || !entry.billId) continue;
+
+    const chunk = Math.min(remainingToApply, due);
+    const res = await settleDuePayment({
+      billId: entry.billId,
+      amountPaidNow: chunk,
+      paymentMethod,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'শোধ সেভ করতে সমস্যা হয়েছে।',
+        settledNow: totalSettledNow,
+      };
+    }
+
+    totalSettledNow = Number((totalSettledNow + res.settledNow).toFixed(2));
+    remainingToApply = Number((remainingToApply - chunk).toFixed(2));
+  }
+
+  const totalRemainingDue = ordered.reduce((sum, e) => {
+    const orig = Number(e.dueAmount || 0);
+    return sum + orig;
+  }, 0);
+
+  return {
+    ok: true,
+    settledNow: totalSettledNow,
+    remainingDue: Math.max(0, Number((totalRemainingDue - totalSettledNow).toFixed(2))),
+  };
+}
+
 export async function fetchAuditSnapshot(dueSortBy = 'highest') {
   const [partsRes, billsRes, billItemsRes, logsRes] = await Promise.all([
     supabase
@@ -500,6 +705,7 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
     normalizedBills.filter((b) => b.dueAmount > 0),
     dueSortBy
   );
+  const groupedDueCustomers = groupDueEntriesByCustomer(dueLedger, dueSortBy);
   const totalDue = dueLedger.reduce((sum, item) => sum + item.dueAmount, 0);
 
   return {
@@ -511,6 +717,7 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
     estimatedProfit: totalRevenue - totalCost,
     totalDue,
     dueLedger,
+    groupedDueCustomers,
     recentSalesWithBuyer: normalizedBills.slice(0, 30),
     logsCount: logs.length,
     recentLogs: logs.slice(0, 25),
