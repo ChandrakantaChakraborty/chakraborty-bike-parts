@@ -1,13 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../config/supabase';
-import { ShieldAlert, RefreshCw } from 'lucide-react';
+import OwnerLogSettingsModal from '../components/OwnerLogSettingsModal';
+import { ShieldAlert, RefreshCw, Settings } from 'lucide-react';
 
 export default function ActivityLogs() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [currentUser, setCurrentUser] = useState(null);
+  const [profileRole, setProfileRole] = useState('');
+  const [showOwnerSettings, setShowOwnerSettings] = useState(false);
 
-  const loadLogs = async () => {
+  const loadSessionAndRole = useCallback(async () => {
+    const { data: userData } = await supabase.auth.getUser();
+    const user = userData?.user || null;
+    setCurrentUser(user);
+
+    if (!user) {
+      setProfileRole('');
+      return;
+    }
+
+    const { data: profileData } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profileData?.is_active === false) {
+      setProfileRole('');
+    } else {
+      setProfileRole(profileData?.role || '');
+    }
+  }, []);
+
+  const loadLogs = useCallback(async () => {
     setLoading(true);
     setError('');
     const { data, error: fetchError } = await supabase
@@ -22,28 +49,44 @@ export default function ActivityLogs() {
       setLogs(data || []);
     }
     setLoading(false);
-  };
+  }, []);
 
   useEffect(() => {
+    loadSessionAndRole();
     loadLogs();
-  }, []);
+  }, [loadSessionAndRole, loadLogs]);
+
+  const isOwner = profileRole === 'owner';
 
   return (
     <div className="space-y-4 pb-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-5 w-5 text-blue-600" />
           <h2 className="text-base font-bold text-slate-900">
             অপরিবর্তনীয় অ্যাক্টিভিটি লগ
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={loadLogs}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> রিফ্রেশ
-        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadLogs}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> রিফ্রেশ
+          </button>
+
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowOwnerSettings(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <Settings className="h-3.5 w-3.5" /> Settings
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -84,6 +127,14 @@ export default function ActivityLogs() {
             </div>
           ))}
         </div>
+      )}
+
+      {isOwner && showOwnerSettings && (
+        <OwnerLogSettingsModal
+          currentUser={currentUser}
+          onClose={() => setShowOwnerSettings(false)}
+          onDataChanged={loadLogs}
+        />
       )}
     </div>
   );
