@@ -281,7 +281,7 @@ export async function shareFileOrFallback({
   blob,
   fileName,
   mimeType,
-  preferDirectWhatsApp = true,
+  preferDirectWhatsApp = false,
 }) {
   if (preferDirectWhatsApp) {
     return downloadBlobAndOpenWhatsApp({ phone, textMessage, blob, fileName });
