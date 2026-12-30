@@ -6,6 +6,9 @@ import {
   Camera,
   CheckCircle2,
   Contact,
+  FileText,
+  Image as ImageIcon,
+  MessageCircle,
   Minus,
   Plus,
   Receipt,
@@ -17,6 +20,13 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
+import {
+  buildBillTextMessage,
+  createBrandedBillImageBlob,
+  createBrandedBillPdfBlob,
+  openWhatsAppText,
+  shareFileOrFallback,
+} from '../services/whatsappShareService';
 
 function normalizeIndianPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -40,6 +50,8 @@ export default function PosBilling() {
   const [showPinModal, setShowPinModal] = useState(false);
   const [cart, setCart] = useState([]);
   const [submitting, setSubmitting] = useState(false);
+  const [sharingType, setSharingType] = useState('');
+  const [lastCreatedBill, setLastCreatedBill] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [customerDueAlert, setCustomerDueAlert] = useState(null);
@@ -642,6 +654,20 @@ export default function PosBilling() {
         },
       });
 
+      const createdSummary = {
+        billId: billRow.id,
+        billNumber,
+        customerName: cleanName || 'Walk-in Customer',
+        customerPhone: cleanPhone || '',
+        totalAmount: finalTotal,
+        paidAmount: finalPaid,
+        discountAmount: finalDiscount,
+        dueAmount: finalDue,
+        createdAt: billRow.created_at || new Date().toISOString(),
+        items: itemsPayload,
+      };
+      setLastCreatedBill(createdSummary);
+
       setCart([]);
       setCustomerName('');
       setCustomerPhone('');
@@ -657,6 +683,54 @@ export default function PosBilling() {
       setError(err?.message || 'বিল সেভ করতে সমস্যা হয়েছে।');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleShareBillText = () => {
+    if (!lastCreatedBill) return;
+    openWhatsAppText(
+      lastCreatedBill.customerPhone,
+      buildBillTextMessage(lastCreatedBill)
+    );
+  };
+
+  const handleShareBillPdf = async () => {
+    if (!lastCreatedBill) return;
+    setSharingType('pdf');
+    try {
+      const msg = buildBillTextMessage(lastCreatedBill);
+      const pdfBlob = createBrandedBillPdfBlob(lastCreatedBill);
+      await shareFileOrFallback({
+        phone: lastCreatedBill.customerPhone,
+        textMessage: msg,
+        blob: pdfBlob,
+        fileName: `${lastCreatedBill.billNumber || 'bill'}.pdf`,
+        mimeType: 'application/pdf',
+      });
+    } finally {
+      setSharingType('');
+    }
+  };
+
+  const handleShareBillImage = async () => {
+    if (!lastCreatedBill) return;
+    setSharingType('image');
+    try {
+      const msg = buildBillTextMessage(lastCreatedBill);
+      const imgBlob = await createBrandedBillImageBlob(lastCreatedBill);
+      if (!imgBlob) {
+        handleShareBillText();
+        return;
+      }
+      await shareFileOrFallback({
+        phone: lastCreatedBill.customerPhone,
+        textMessage: msg,
+        blob: imgBlob,
+        fileName: `${lastCreatedBill.billNumber || 'bill'}.png`,
+        mimeType: 'image/png',
+      });
+    } finally {
+      setSharingType('');
     }
   };
 
@@ -684,6 +758,61 @@ export default function PosBilling() {
         {error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
             {error}
+          </div>
+        )}
+
+        {lastCreatedBill && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-emerald-950">
+                  সর্বশেষ বিল: {lastCreatedBill.billNumber} •{' '}
+                  {lastCreatedBill.customerName}
+                </p>
+                <p className="text-xs text-emerald-800">
+                  ফোন: {lastCreatedBill.customerPhone || 'দেওয়া হয়নি'} • মোট: ₹
+                  {lastCreatedBill.totalAmount} • বাকি: ₹{lastCreatedBill.dueAmount}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLastCreatedBill(null)}
+                className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleShareBillText}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                WhatsApp টেক্সট
+              </button>
+
+              <button
+                type="button"
+                disabled={sharingType === 'pdf'}
+                onClick={handleShareBillPdf}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                {sharingType === 'pdf' ? 'PDF হচ্ছে...' : 'ব্র্যান্ডেড PDF'}
+              </button>
+
+              <button
+                type="button"
+                disabled={sharingType === 'image'}
+                onClick={handleShareBillImage}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                {sharingType === 'image' ? 'ছবি হচ্ছে...' : 'বিলের ছবি (PNG)'}
+              </button>
+            </div>
           </div>
         )}
 
