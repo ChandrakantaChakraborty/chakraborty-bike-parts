@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import { toTitleCase } from '../utils/textFormat';
@@ -48,6 +49,7 @@ function formatPhoneDisplay(rawPhone) {
 }
 
 export default function CustomerCatalog() {
+  const { slug: routeSlug } = useParams();
   const auth = useAuth?.() || {};
   const authShop = auth.shop || null;
   const authShopId = auth.shopId || authShop?.id || null;
@@ -69,21 +71,24 @@ export default function CustomerCatalog() {
   const [orderError, setOrderError] = useState('');
 
   const queryShopParam = useMemo(() => {
+    if (routeSlug) return routeSlug;
     try {
       const params = new URLSearchParams(window.location.search);
       return params.get('shop') || params.get('shop_id') || null;
     } catch {
       return null;
     }
-  }, []);
+  }, [routeSlug]);
 
-  const activeShop = authShop || catalogShop;
-  const activeShopId = authShopId || catalogShop?.id || null;
+  const activeShop = queryShopParam ? catalogShop : authShop || catalogShop;
+  const activeShopId = queryShopParam
+    ? catalogShop?.id || null
+    : authShopId || catalogShop?.id || null;
 
   const ownerName =
     activeShop?.name ||
     activeShop?.shop_name ||
-    auth.profile?.shop_name ||
+    (!queryShopParam ? auth.profile?.shop_name : '') ||
     DEFAULT_SHOP_NAME;
 
   const ownerPhoneRaw =
@@ -97,13 +102,11 @@ export default function CustomerCatalog() {
   const ownerWhatsApp = toWhatsAppBaseUrl(ownerPhoneRaw);
 
   async function loadShopInfo() {
-    if (authShop) {
-      setCatalogShop(authShop);
+    const target = queryShopParam || authShopId;
+    if (!target) {
+      setCatalogShop(null);
       return;
     }
-
-    const target = queryShopParam || authShopId;
-    if (!target) return;
 
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -120,6 +123,8 @@ export default function CustomerCatalog() {
 
     if (!error && data) {
       setCatalogShop(data);
+    } else {
+      setCatalogShop(null);
     }
   }
 
@@ -132,6 +137,10 @@ export default function CustomerCatalog() {
 
     if (shopFilterId) {
       query = query.eq('shop_id', shopFilterId);
+    } else if (queryShopParam) {
+      setItems([]);
+      setLoading(false);
+      return;
     }
 
     const { data, error } = await query;
@@ -145,7 +154,7 @@ export default function CustomerCatalog() {
   useEffect(() => {
     loadShopInfo();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authShop, authShopId, queryShopParam]);
+  }, [authShopId, queryShopParam]);
 
   useEffect(() => {
     loadCatalog(activeShopId);
@@ -163,7 +172,7 @@ export default function CustomerCatalog() {
       supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeShopId]);
+  }, [activeShopId, queryShopParam]);
 
   const categories = useMemo(() => {
     const set = new Set(items.map((i) => i.category).filter(Boolean));
