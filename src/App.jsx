@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from 'react';
 import {
@@ -41,6 +42,16 @@ import {
 } from './services/whatsappShareService';
 
 const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
+
+function getInventoryTitle(businessType) {
+  switch (businessType) {
+    case 'grocery':
+    case 'stationery':
+      return 'Inventory';
+    default:
+      return 'Spare Parts';
+  }
+}
 
 function isPublicPath(pathname) {
   return (
@@ -115,7 +126,7 @@ function RoutePasswordModal({
   onCancel,
   onVerified,
 }) {
-  const { profile } = useAuth();
+  const { profile, businessType, shop } = useAuth();
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [checking, setChecking] = useState(false);
@@ -130,8 +141,9 @@ function RoutePasswordModal({
 
   if (!open) return null;
 
+  const resolvedType = businessType || shop?.business_type || 'bike_parts';
   const sectionNames = {
-    '/inventory': 'Parts',
+    '/inventory': getInventoryTitle(resolvedType),
     '/logs': 'Logs',
     '/ai': 'AI',
   };
@@ -274,11 +286,7 @@ function SensitiveRouteGuard({ path, title, children }) {
     );
   }
 
-  return (
-    <AppShell title={title}>
-      {children}
-    </AppShell>
-  );
+  return <AppShell title={title}>{children}</AppShell>;
 }
 
 function RouterSecurityShell({ children }) {
@@ -325,7 +333,10 @@ function RouterSecurityShell({ children }) {
 
   const handleCancelModal = useCallback(() => {
     setPendingPath(null);
-    if (SENSITIVE_PATHS.has(location.pathname) && unlockedPath !== location.pathname) {
+    if (
+      SENSITIVE_PATHS.has(location.pathname) &&
+      unlockedPath !== location.pathname
+    ) {
       navigate('/pos', { replace: true });
     }
   }, [location.pathname, unlockedPath, navigate]);
@@ -375,6 +386,7 @@ function BlindAuditRouteView() {
 }
 
 function DueLedgerSection() {
+  const { shopId } = useAuth();
   const [sortBy, setSortBy] = useState('oldest');
   const [search, setSearch] = useState('');
   const [customers, setCustomers] = useState([]);
@@ -388,20 +400,23 @@ function DueLedgerSection() {
   const [savingKey, setSavingKey] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
 
-  const loadLedger = async (activeCheck = () => true) => {
-    setLoading(true);
-    const res = await getDueLedger({ sortBy, search });
-    if (!activeCheck()) return;
+  const loadLedger = useCallback(
+    async (activeCheck = () => true) => {
+      setLoading(true);
+      const res = await getDueLedger({ sortBy, search, shopId });
+      if (!activeCheck()) return;
 
-    const grouped =
-      Array.isArray(res?.customers) && res.customers.length > 0
-        ? res.customers
-        : groupDueEntriesByCustomer(res?.items || [], sortBy);
+      const grouped =
+        Array.isArray(res?.customers) && res.customers.length > 0
+          ? res.customers
+          : groupDueEntriesByCustomer(res?.items || [], sortBy);
 
-    setCustomers(grouped);
-    setTotalDue(res?.totalDue || 0);
-    setLoading(false);
-  };
+      setCustomers(grouped);
+      setTotalDue(res?.totalDue || 0);
+      setLoading(false);
+    },
+    [sortBy, search, shopId]
+  );
 
   useEffect(() => {
     let active = true;
@@ -409,7 +424,7 @@ function DueLedgerSection() {
     return () => {
       active = false;
     };
-  }, [sortBy, search]);
+  }, [loadLedger]);
 
   const handleSettleCustomer = async (customer) => {
     const key = customer.customerKey;
@@ -422,6 +437,7 @@ function DueLedgerSection() {
       entries: customer.entries || [],
       amountPaidNow: rawVal,
       paymentMethod: method,
+      shopId,
     });
 
     setSavingKey(null);
@@ -448,6 +464,7 @@ function DueLedgerSection() {
       billId: id,
       amountPaidNow: rawVal,
       paymentMethod: method,
+      shopId,
     });
 
     setSavingKey(null);
@@ -480,7 +497,7 @@ function DueLedgerSection() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="নাম, ফোন বা পার্টস খুঁজুন..."
+            placeholder="নাম, ফোন বা আইটেম খুঁজুন..."
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
           />
           <select
@@ -637,20 +654,31 @@ function DueLedgerSection() {
                                   </span>
                                   <span className="text-slate-600">
                                     কেনা: ₹{bill.totalAmount} • দেওয়া: ₹{bill.paidAmount} •
-                                    বাকি: <strong className="text-rose-600">₹{bill.dueAmount}</strong>
+                                    বাকি:{' '}
+                                    <strong className="text-rose-600">
+                                      ₹{bill.dueAmount}
+                                    </strong>
                                   </span>
                                 </div>
 
                                 <div className="mt-1.5">
                                   {bill.items?.length ? (
                                     <ul className="list-disc space-y-0.5 pl-5 text-xs text-slate-800">
-                                      {bill.items.map((it, idx) => (
-                                        <li key={idx}>
-                                          {it.part_name || `Part #${it.part_id}`} —{' '}
-                                          <strong>{it.qty ?? it.quantity ?? 1}</strong> পিস
-                                          {it.unit_price ? ` (₹${it.unit_price}/পিস)` : ''}
-                                        </li>
-                                      ))}
+                                      {bill.items.map((it, idx) => {
+                                        const isWeight =
+                                          it.unit_type === 'weight' ||
+                                          it.unit === 'kg';
+                                        return (
+                                          <li key={idx}>
+                                            {it.part_name || `Item #${it.part_id}`} —{' '}
+                                            <strong>{it.qty ?? it.quantity ?? 1}</strong>{' '}
+                                            {isWeight ? 'kg' : 'পিস'}
+                                            {it.unit_price
+                                              ? ` (₹${it.unit_price}/${isWeight ? 'kg' : 'পিস'})`
+                                              : ''}
+                                          </li>
+                                        );
+                                      })}
                                     </ul>
                                   ) : (
                                     <p className="text-xs text-slate-500">
@@ -725,99 +753,112 @@ function AiAuditorRouteView() {
   );
 }
 
+function AppRoutes() {
+  const { businessType, shop } = useAuth();
+  const resolvedType = businessType || shop?.business_type || 'bike_parts';
+  const inventoryTitle = useMemo(
+    () => getInventoryTitle(resolvedType),
+    [resolvedType]
+  );
+
+  return (
+    <RouterSecurityShell>
+      <Routes>
+        {/* পাবলিক ও দোকান ম্যানেজমেন্ট লিংক */}
+        <Route path="/catalog" element={<CustomerCatalog />} />
+        <Route path="/catalog/:slug" element={<CustomerCatalog />} />
+        <Route path="/register-shop" element={<ShopRegister />} />
+        <Route path="/find-shop-links" element={<ShopLinkFinder />} />
+
+        <Route path="/login" element={<Login />} />
+        <Route path="/app" element={<Navigate to="/pos" replace />} />
+
+        <Route
+          path="/pos"
+          element={
+            <ProtectedRoute>
+              <AuditLockedRoute>
+                <AppShell title="POS Billing">
+                  <PosBilling />
+                </AppShell>
+              </AuditLockedRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/inventory"
+          element={
+            <ProtectedRoute requireOwner>
+              <AuditLockedRoute>
+                <SensitiveRouteGuard path="/inventory" title={inventoryTitle}>
+                  <Parts />
+                </SensitiveRouteGuard>
+              </AuditLockedRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/blind-audit"
+          element={
+            <ProtectedRoute>
+              <BlindAuditRouteView />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/cash-closing"
+          element={
+            <ProtectedRoute>
+              <AuditLockedRoute>
+                <AppShell title="Cash Closing">
+                  <CashClosing />
+                </AppShell>
+              </AuditLockedRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/logs"
+          element={
+            <ProtectedRoute requireOwner>
+              <AuditLockedRoute>
+                <SensitiveRouteGuard path="/logs" title="Activity Logs">
+                  <ActivityLogs />
+                </SensitiveRouteGuard>
+              </AuditLockedRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/ai"
+          element={
+            <ProtectedRoute requireOwner>
+              <AuditLockedRoute>
+                <SensitiveRouteGuard path="/ai" title="AI Auditor">
+                  <AiAuditorRouteView />
+                </SensitiveRouteGuard>
+              </AuditLockedRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route path="*" element={<Navigate to="/pos" replace />} />
+      </Routes>
+    </RouterSecurityShell>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <AuditLockProvider>
         <BrowserRouter>
-          <RouterSecurityShell>
-            <Routes>
-              {/* পাবলিক ও দোকান ম্যানেজমেন্ট লিংক */}
-              <Route path="/catalog" element={<CustomerCatalog />} />
-              <Route path="/catalog/:slug" element={<CustomerCatalog />} />
-              <Route path="/register-shop" element={<ShopRegister />} />
-              <Route path="/find-shop-links" element={<ShopLinkFinder />} />
-
-              <Route path="/login" element={<Login />} />
-              <Route path="/app" element={<Navigate to="/pos" replace />} />
-
-              <Route
-                path="/pos"
-                element={
-                  <ProtectedRoute>
-                    <AuditLockedRoute>
-                      <AppShell title="POS Billing">
-                        <PosBilling />
-                      </AppShell>
-                    </AuditLockedRoute>
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route
-                path="/inventory"
-                element={
-                  <ProtectedRoute requireOwner>
-                    <AuditLockedRoute>
-                      <SensitiveRouteGuard path="/inventory" title="Spare Parts">
-                        <Parts />
-                      </SensitiveRouteGuard>
-                    </AuditLockedRoute>
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route
-                path="/blind-audit"
-                element={
-                  <ProtectedRoute>
-                    <BlindAuditRouteView />
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route
-                path="/cash-closing"
-                element={
-                  <ProtectedRoute>
-                    <AuditLockedRoute>
-                      <AppShell title="Cash Closing">
-                        <CashClosing />
-                      </AppShell>
-                    </AuditLockedRoute>
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route
-                path="/logs"
-                element={
-                  <ProtectedRoute requireOwner>
-                    <AuditLockedRoute>
-                      <SensitiveRouteGuard path="/logs" title="Activity Logs">
-                        <ActivityLogs />
-                      </SensitiveRouteGuard>
-                    </AuditLockedRoute>
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route
-                path="/ai"
-                element={
-                  <ProtectedRoute requireOwner>
-                    <AuditLockedRoute>
-                      <SensitiveRouteGuard path="/ai" title="AI Auditor">
-                        <AiAuditorRouteView />
-                      </SensitiveRouteGuard>
-                    </AuditLockedRoute>
-                  </ProtectedRoute>
-                }
-              />
-
-              <Route path="*" element={<Navigate to="/pos" replace />} />
-            </Routes>
-          </RouterSecurityShell>
+          <AppRoutes />
         </BrowserRouter>
       </AuditLockProvider>
     </AuthProvider>
