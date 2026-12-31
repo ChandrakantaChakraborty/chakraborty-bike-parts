@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
+import { useAuth } from '../context/AuthContext';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import { toTitleCase } from '../utils/textFormat';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
@@ -41,6 +42,15 @@ function normalizeIndianPhone(rawPhone) {
 }
 
 export default function PosBilling() {
+  const auth = useAuth?.() || {};
+  const shop = auth.shop || null;
+  const shopDisplayName = shop?.name || shop?.shop_name || 'Shop';
+  const shopBrandPayload = {
+    name: shopDisplayName,
+    englishName: String(shopDisplayName).toUpperCase(),
+    ownerPhone: shop?.phone || shop?.owner_phone || '',
+  };
+
   const [parts, setParts] = useState([]);
   const [loadingParts, setLoadingParts] = useState(true);
   const [search, setSearch] = useState('');
@@ -355,7 +365,7 @@ export default function PosBilling() {
       if (nextStatus === 'cancelled' && orderObj) {
         const phone = normalizeIndianPhone(orderObj.customer_phone);
         if (phone) {
-          const text = `নমস্কার ${toTitleCase(orderObj.customer_name || 'গ্রাহক')}, চক্রবর্তী বাইক পার্টস থেকে বলছি। দুঃখিত, আপনার অর্ডার #${String(orderId).slice(0, 8)} বাতিল করা হয়েছে। বিস্তারিত জানতে কল বা মেসেজ করুন।`;
+          const text = `নমস্কার ${toTitleCase(orderObj.customer_name || 'গ্রাহক')}, ${shopDisplayName} থেকে বলছি। দুঃখিত, আপনার অর্ডার #${String(orderId).slice(0, 8)} বাতিল করা হয়েছে। বিস্তারিত জানতে কল বা মেসেজ করুন।`;
           window.open(
             `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`,
             '_blank',
@@ -924,7 +934,7 @@ export default function PosBilling() {
     if (!lastCreatedBill) return;
     openWhatsAppText(
       lastCreatedBill.customerPhone,
-      buildBillTextMessage(lastCreatedBill)
+      buildBillTextMessage(lastCreatedBill, shopBrandPayload)
     );
   };
 
@@ -932,14 +942,15 @@ export default function PosBilling() {
     if (!lastCreatedBill) return;
     setSharingType('pdf');
     try {
-      const msg = buildBillTextMessage(lastCreatedBill);
-      const pdfBlob = createBrandedBillPdfBlob(lastCreatedBill);
+      const msg = buildBillTextMessage(lastCreatedBill, shopBrandPayload);
+      const pdfBlob = createBrandedBillPdfBlob(lastCreatedBill, shopBrandPayload);
       await shareFileOrFallback({
         phone: lastCreatedBill.customerPhone,
         textMessage: msg,
         blob: pdfBlob,
         fileName: `${lastCreatedBill.billNumber || 'bill'}.pdf`,
         mimeType: 'application/pdf',
+        shop: shopBrandPayload,
       });
     } finally {
       setSharingType('');
@@ -950,8 +961,11 @@ export default function PosBilling() {
     if (!lastCreatedBill) return;
     setSharingType('image');
     try {
-      const msg = buildBillTextMessage(lastCreatedBill);
-      const imgBlob = await createBrandedBillImageBlob(lastCreatedBill);
+      const msg = buildBillTextMessage(lastCreatedBill, shopBrandPayload);
+      const imgBlob = await createBrandedBillImageBlob(
+        lastCreatedBill,
+        shopBrandPayload
+      );
       if (!imgBlob) {
         handleShareBillText();
         return;
@@ -962,6 +976,7 @@ export default function PosBilling() {
         blob: imgBlob,
         fileName: `${lastCreatedBill.billNumber || 'bill'}.png`,
         mimeType: 'image/png',
+        shop: shopBrandPayload,
       });
     } finally {
       setSharingType('');
@@ -1141,16 +1156,18 @@ export default function PosBilling() {
                               কল
                             </a>
                           )}
-                          <a
-                            href={`https://wa.me/91${cleanOrderPhone}?text=${encodeURIComponent(
-                              `নমস্কার ${order.customer_name}, চক্রবর্তী বাইক পার্টস থেকে বলছি। আপনার অর্ডার (#${String(order.id).slice(0, 8)}) পেয়েছি।`
-                            )}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
-                          >
-                            WhatsApp
-                          </a>
+                          {cleanOrderPhone && (
+                            <a
+                              href={`https://wa.me/91${cleanOrderPhone}?text=${encodeURIComponent(
+                                `নমস্কার ${order.customer_name}, ${shopDisplayName} থেকে বলছি। আপনার অর্ডার (#${String(order.id).slice(0, 8)}) পেয়েছি।`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
                           {status !== 'completed' && (
                             <button
                               type="button"
