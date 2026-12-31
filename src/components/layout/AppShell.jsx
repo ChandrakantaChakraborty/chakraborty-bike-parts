@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export function AppShell({ title, children }) {
-  const { profile, isOwner, logout } = useAuth();
+  const { profile, shop, isOwner, role, logout, signOut } = useAuth();
   const { auditLocked } = useAuditLock();
   const { pathname } = useLocation();
   const [largeFont, setLargeFont] = useState(false);
@@ -26,15 +26,21 @@ export function AppShell({ title, children }) {
     };
   }, [largeFont]);
 
-  const roleText = String(profile?.role || '').toLowerCase();
+  const roleText = String(profile?.role || role || '').toLowerCase();
   const ownerAccess =
     Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
   const lockActive = ownerAccess && Boolean(auditLocked);
 
+  const shopDisplayName =
+    shop?.name ||
+    profile?.shop_name ||
+    (roleText === 'super_admin' ? 'All Shops' : 'Shop');
+
   const handleForceLogout = async () => {
+    const signOutFn = logout || signOut;
     try {
       await Promise.race([
-        Promise.resolve().then(() => logout?.()),
+        Promise.resolve().then(() => signOutFn?.()),
         new Promise((resolve) => setTimeout(resolve, 1200)),
       ]);
     } catch {
@@ -84,7 +90,7 @@ export function AppShell({ title, children }) {
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-4 py-3">
           <div className="min-w-0">
             <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
-              চক্রবর্তী বাইক পার্টস
+              {shopDisplayName}
             </p>
             <div className="mt-0.5 flex items-center gap-2">
               <h1 className="truncate text-base font-bold text-slate-900">
