@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../config/supabase';
+import { useAuth } from '../context/AuthContext';
 import { toTitleCase } from '../utils/textFormat';
 import {
   Search,
@@ -19,12 +20,39 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
-const OWNER_NAME = 'চক্রবর্তী বাইক পার্টস';
-const OWNER_PHONE_DISPLAY = '+91 9732773377';
-const OWNER_PHONE_TEL = 'tel:+919732773377';
-const OWNER_WHATSAPP = 'https://wa.me/919732773377';
+const DEFAULT_SHOP_NAME = 'Shop';
+
+function normalizePhoneDigits(rawPhone) {
+  return String(rawPhone || '').replace(/\D/g, '');
+}
+
+function toWhatsAppBaseUrl(rawPhone) {
+  const digits = normalizePhoneDigits(rawPhone);
+  if (!digits) return '';
+  if (digits.length === 10) return `https://wa.me/91${digits}`;
+  return `https://wa.me/${digits}`;
+}
+
+function toTelHref(rawPhone) {
+  const digits = normalizePhoneDigits(rawPhone);
+  if (!digits) return '';
+  if (digits.length === 10) return `tel:+91${digits}`;
+  return `tel:+${digits}`;
+}
+
+function formatPhoneDisplay(rawPhone) {
+  const digits = normalizePhoneDigits(rawPhone);
+  if (!digits) return '';
+  if (digits.length === 10) return `+91 ${digits}`;
+  return `+${digits}`;
+}
 
 export default function CustomerCatalog() {
+  const auth = useAuth?.() || {};
+  const authShop = auth.shop || null;
+  const authShopId = auth.shopId || authShop?.id || null;
+
+  const [catalogShop, setCatalogShop] = useState(null);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -40,12 +68,73 @@ export default function CustomerCatalog() {
   const [orderSuccess, setOrderSuccess] = useState('');
   const [orderError, setOrderError] = useState('');
 
-  async function loadCatalog() {
+  const queryShopParam = useMemo(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('shop') || params.get('shop_id') || null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const activeShop = authShop || catalogShop;
+  const activeShopId = authShopId || catalogShop?.id || null;
+
+  const ownerName =
+    activeShop?.name ||
+    activeShop?.shop_name ||
+    auth.profile?.shop_name ||
+    DEFAULT_SHOP_NAME;
+
+  const ownerPhoneRaw =
+    activeShop?.phone ||
+    activeShop?.owner_phone ||
+    activeShop?.contact_phone ||
+    '';
+
+  const ownerPhoneDisplay = formatPhoneDisplay(ownerPhoneRaw);
+  const ownerPhoneTel = toTelHref(ownerPhoneRaw);
+  const ownerWhatsApp = toWhatsAppBaseUrl(ownerPhoneRaw);
+
+  async function loadShopInfo() {
+    if (authShop) {
+      setCatalogShop(authShop);
+      return;
+    }
+
+    const target = queryShopParam || authShopId;
+    if (!target) return;
+
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        String(target)
+      );
+
+    const query = supabase
+      .from('shops')
+      .select('id, slug, name, phone, address, business_type');
+
+    const { data, error } = isUuid
+      ? await query.eq('id', target).maybeSingle()
+      : await query.eq('slug', target).maybeSingle();
+
+    if (!error && data) {
+      setCatalogShop(data);
+    }
+  }
+
+  async function loadCatalog(shopFilterId) {
     setLoading(true);
-    const { data, error } = await supabase
+    let query = supabase
       .from('public_parts_catalog')
       .select('*')
       .order('name', { ascending: true });
+
+    if (shopFilterId) {
+      query = query.eq('shop_id', shopFilterId);
+    }
+
+    const { data, error } = await query;
 
     if (!error && data) {
       setItems(data);
@@ -54,21 +143,27 @@ export default function CustomerCatalog() {
   }
 
   useEffect(() => {
-    loadCatalog();
+    loadShopInfo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authShop, authShopId, queryShopParam]);
+
+  useEffect(() => {
+    loadCatalog(activeShopId);
 
     const channel = supabase
       .channel('catalog-live')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'parts' },
-        () => loadCatalog()
+        () => loadCatalog(activeShopId)
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeShopId]);
 
   const categories = useMemo(() => {
     const set = new Set(items.map((i) => i.category).filter(Boolean));
@@ -168,19 +263,22 @@ export default function CustomerCatalog() {
 
     setSubmittingOrder(true);
     try {
+      const payload = {
+        id: orderRefId,
+        customer_name: cleanName,
+        customer_phone: cleanPhone,
+        notes: customerNote.trim() || null,
+        items: orderCart,
+        estimated_total: estimatedTotal,
+        status: 'pending',
+      };
+      if (activeShopId) {
+        payload.shop_id = activeShopId;
+      }
+
       const { error: insErr } = await supabase
         .from('customer_orders')
-        .insert([
-          {
-            id: orderRefId,
-            customer_name: cleanName,
-            customer_phone: cleanPhone,
-            notes: customerNote.trim() || null,
-            items: orderCart,
-            estimated_total: estimatedTotal,
-            status: 'pending',
-          },
-        ]);
+        .insert([payload]);
 
       if (insErr) throw insErr;
 
@@ -201,9 +299,10 @@ export default function CustomerCatalog() {
     }
   }
 
-  const whatsappInquiryUrl = `${OWNER_WHATSAPP}?text=${encodeURIComponent(
-    `নমস্কার, আমি ক্যাটালগে এই পার্টসটি খুঁজে পাইনি: ${search || 'বাইক পার্টস'}। স্টকে আছে কি?`
-  )}`;
+  const inquiryText = `নমস্কার, আমি ক্যাটালগে এই পার্টসটি খুঁজে পাইনি: ${search || 'পার্টস'}। স্টকে আছে কি?`;
+  const whatsappInquiryUrl = ownerWhatsApp
+    ? `${ownerWhatsApp}?text=${encodeURIComponent(inquiryText)}`
+    : '';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -216,7 +315,7 @@ export default function CustomerCatalog() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl">
-                  {OWNER_NAME}
+                  {ownerName}
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                   <Sparkles className="h-3 w-3" /> লাইভ স্টক
@@ -237,13 +336,15 @@ export default function CustomerCatalog() {
               <ShoppingCart className="h-4 w-4" />
               অর্ডার কার্ট ({totalCartItems})
             </button>
-            <a
-              href={OWNER_PHONE_TEL}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
-            >
-              <Phone className="h-4 w-4" />
-              কল
-            </a>
+            {ownerPhoneTel && (
+              <a
+                href={ownerPhoneTel}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-300"
+              >
+                <Phone className="h-4 w-4" />
+                কল
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -325,25 +426,29 @@ export default function CustomerCatalog() {
                 এই পার্টসটি ক্যাটালগে খুঁজে পাওয়া যায়নি
               </h2>
               <p className="mx-auto mt-2 max-w-lg text-sm text-slate-300">
-                চিন্তা নেই—{OWNER_NAME}-কে সরাসরি ফোন করুন বা WhatsApp-এ মেসেজ দিন, আমরা স্টক বা অর্ডার মিলিয়ে জানিয়ে দেব।
+                চিন্তা নেই—{ownerName}-কে সরাসরি ফোন করুন বা WhatsApp-এ মেসেজ দিন, আমরা স্টক বা অর্ডার মিলিয়ে জানিয়ে দেব।
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                <a
-                  href={OWNER_PHONE_TEL}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-amber-400 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-amber-300"
-                >
-                  <Phone className="h-4 w-4" />
-                  কল করুন ({OWNER_PHONE_DISPLAY})
-                </a>
-                <a
-                  href={whatsappInquiryUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
-                >
-                  <MessageCircle className="h-4 w-4" />
-                  WhatsApp-এ জানুন
-                </a>
+                {ownerPhoneTel && (
+                  <a
+                    href={ownerPhoneTel}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-amber-400 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-amber-300"
+                  >
+                    <Phone className="h-4 w-4" />
+                    কল করুন {ownerPhoneDisplay ? `(${ownerPhoneDisplay})` : ''}
+                  </a>
+                )}
+                {whatsappInquiryUrl && (
+                  <a
+                    href={whatsappInquiryUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    WhatsApp-এ জানুন
+                  </a>
+                )}
                 {(search || selectedCategory !== 'ALL' || stockFilter !== 'ALL') && (
                   <button
                     type="button"
@@ -366,6 +471,10 @@ export default function CustomerCatalog() {
                 const qty = Number(item.stock_qty ?? 0);
                 const isOut = qty <= 0;
                 const isLow = qty > 0 && qty <= 2;
+                const itemWaText = `নমস্কার, "${item.name}" (${item.bike_model || ''}) কি এখন পাওয়া যাবে?`;
+                const itemWaHref = ownerWhatsApp
+                  ? `${ownerWhatsApp}?text=${encodeURIComponent(itemWaText)}`
+                  : '';
 
                 return (
                   <article
@@ -426,16 +535,16 @@ export default function CustomerCatalog() {
                         >
                           <Plus className="h-3.5 w-3.5" /> অর্ডার
                         </button>
-                        <a
-                          href={`${OWNER_WHATSAPP}?text=${encodeURIComponent(
-                            `নমস্কার, "${item.name}" (${item.bike_model || ''}) কি এখন পাওয়া যাবে?`
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
-                        >
-                          WhatsApp
-                        </a>
+                        {itemWaHref && (
+                          <a
+                            href={itemWaHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+                          >
+                            WhatsApp
+                          </a>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -451,24 +560,29 @@ export default function CustomerCatalog() {
               পার্টস খুঁজে পাচ্ছেন না? সরাসরি কথা বলুন
             </p>
             <p className="text-xs text-slate-400">
-              {OWNER_NAME} • {OWNER_PHONE_DISPLAY}
+              {ownerName}
+              {ownerPhoneDisplay ? ` • ${ownerPhoneDisplay}` : ''}
             </p>
           </div>
           <div className="flex gap-2">
-            <a
-              href={OWNER_PHONE_TEL}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950"
-            >
-              <Phone className="h-4 w-4" /> ফোন করুন
-            </a>
-            <a
-              href={OWNER_WHATSAPP}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950"
-            >
-              <MessageCircle className="h-4 w-4" /> WhatsApp
-            </a>
+            {ownerPhoneTel && (
+              <a
+                href={ownerPhoneTel}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950"
+              >
+                <Phone className="h-4 w-4" /> ফোন করুন
+              </a>
+            )}
+            {ownerWhatsApp && (
+              <a
+                href={ownerWhatsApp}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950"
+              >
+                <MessageCircle className="h-4 w-4" /> WhatsApp
+              </a>
+            )}
           </div>
         </footer>
       </main>
