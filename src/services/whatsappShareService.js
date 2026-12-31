@@ -1,10 +1,34 @@
 import { jsPDF } from 'jspdf';
 
 export const SHOP_BRAND = {
-  name: 'চক্রবর্তী বাইক পার্টস',
-  englishName: 'CHAKRABORTY BIKE PARTS',
-  ownerPhone: '9732773377',
+  name: 'Shop',
+  englishName: 'SHOP',
+  ownerPhone: '',
 };
+
+function resolveShopBrand(shopOrBrand = {}) {
+  const src = shopOrBrand?.shop || shopOrBrand || {};
+  const name =
+    src.name ||
+    src.shop_name ||
+    src.shopName ||
+    SHOP_BRAND.name;
+  const englishName =
+    src.englishName ||
+    src.english_name ||
+    String(name || SHOP_BRAND.englishName).toUpperCase();
+  const ownerPhone =
+    src.ownerPhone ||
+    src.phone ||
+    src.owner_phone ||
+    SHOP_BRAND.ownerPhone;
+
+  return {
+    name,
+    englishName,
+    ownerPhone,
+  };
+}
 
 export function toWhatsAppPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -18,7 +42,8 @@ function formatMoney(v) {
   return `₹${Number.isFinite(n) ? n.toFixed(0) : '0'}`;
 }
 
-export function buildBillTextMessage(bill = {}) {
+export function buildBillTextMessage(bill = {}, shopOrBrand = null) {
+  const brand = resolveShopBrand(shopOrBrand || bill.shop || bill.brand);
   const items = Array.isArray(bill.items) ? bill.items : [];
   const lines = items.map((it, i) => {
     const name = it.part_name || it.name || `Part #${it.part_id || i + 1}`;
@@ -33,9 +58,11 @@ export function buildBillTextMessage(bill = {}) {
     : new Date().toLocaleDateString('en-IN');
 
   return [
-    `*${SHOP_BRAND.name}*`,
-    `${SHOP_BRAND.englishName}`,
-    `হেল্পলাইন: ${SHOP_BRAND.ownerPhone}`,
+    `*${brand.name}*`,
+    brand.englishName && brand.englishName !== brand.name
+      ? `${brand.englishName}`
+      : '',
+    brand.ownerPhone ? `হেল্পলাইন: ${brand.ownerPhone}` : '',
     `────────────────────`,
     `বিল নং: ${bill.billNumber || bill.billId || '-'}`,
     `তারিখ: ${dateStr}`,
@@ -55,7 +82,10 @@ export function buildBillTextMessage(bill = {}) {
     .join('\n');
 }
 
-export function buildCustomerDueTextMessage(customer = {}) {
+export function buildCustomerDueTextMessage(customer = {}, shopOrBrand = null) {
+  const brand = resolveShopBrand(
+    shopOrBrand || customer.shop || customer.brand
+  );
   const dateGroups = Array.isArray(customer.dateGroups) ? customer.dateGroups : [];
   const blocks = dateGroups.map((dg) => {
     const billLines = (dg.bills || []).map((b) => {
@@ -68,8 +98,8 @@ export function buildCustomerDueTextMessage(customer = {}) {
   });
 
   return [
-    `*${SHOP_BRAND.name} — ডিউ হিসাব*`,
-    `হেল্পলাইন: ${SHOP_BRAND.ownerPhone}`,
+    `*${brand.name} — ডিউ হিসাব*`,
+    brand.ownerPhone ? `হেল্পলাইন: ${brand.ownerPhone}` : '',
     `────────────────────`,
     `কাস্টমার: *${customer.customerName || '-'}*`,
     `ফোন: ${customer.customerPhone || '-'}`,
@@ -79,7 +109,9 @@ export function buildCustomerDueTextMessage(customer = {}) {
     `মোট বাকি: *${formatMoney(customer.totalDue)}*`,
     `────────────────────`,
     blocks.length ? blocks.join('\n\n') : 'বিস্তারিত বিল তালিকা পাওয়া যায়নি।',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function openWhatsAppText(phone, message) {
@@ -91,7 +123,8 @@ export function openWhatsAppText(phone, message) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export function createBrandedBillPdfBlob(bill = {}) {
+export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
+  const brand = resolveShopBrand(shopOrBrand || bill.shop || bill.brand);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const margin = 40;
   let y = 50;
@@ -100,9 +133,13 @@ export function createBrandedBillPdfBlob(bill = {}) {
   doc.rect(0, 0, 595, 96, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(18);
-  doc.text(SHOP_BRAND.englishName, margin, 38);
+  doc.text(brand.englishName || brand.name, margin, 38);
   doc.setFontSize(11);
-  doc.text(`Helpline: ${SHOP_BRAND.ownerPhone}`, margin, 60);
+  doc.text(
+    brand.ownerPhone ? `Helpline: ${brand.ownerPhone}` : 'Invoice Copy',
+    margin,
+    60
+  );
   doc.setFontSize(10);
   doc.text('Customer Invoice / Bill Copy', margin, 78);
 
@@ -167,7 +204,8 @@ export function createBrandedBillPdfBlob(bill = {}) {
   return doc.output('blob');
 }
 
-export function createBrandedBillImageBlob(bill = {}) {
+export function createBrandedBillImageBlob(bill = {}, shopOrBrand = null) {
+  const brand = resolveShopBrand(shopOrBrand || bill.shop || bill.brand);
   const width = 900;
   const items = Array.isArray(bill.items) ? bill.items : [];
   const height = Math.max(560, 320 + items.length * 46);
@@ -184,14 +222,16 @@ export function createBrandedBillImageBlob(bill = {}) {
   ctx.fillRect(0, 0, width, 130);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 30px sans-serif';
-  ctx.fillText(SHOP_BRAND.name, 40, 56);
+  ctx.fillText(brand.name, 40, 56);
   ctx.font = '18px sans-serif';
   ctx.fillStyle = '#cbd5e1';
-  ctx.fillText(
-    `${SHOP_BRAND.englishName}  |  হেল্পলাইন: ${SHOP_BRAND.ownerPhone}`,
-    40,
-    96
-  );
+  const subLine = [
+    brand.englishName,
+    brand.ownerPhone ? `হেল্পলাইন: ${brand.ownerPhone}` : '',
+  ]
+    .filter(Boolean)
+    .join('  |  ');
+  ctx.fillText(subLine, 40, 96);
 
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 20px sans-serif';
@@ -282,7 +322,10 @@ export async function shareFileOrFallback({
   fileName,
   mimeType,
   preferDirectWhatsApp = false,
+  shop = null,
 }) {
+  const brand = resolveShopBrand(shop);
+
   if (preferDirectWhatsApp) {
     return downloadBlobAndOpenWhatsApp({ phone, textMessage, blob, fileName });
   }
@@ -295,7 +338,7 @@ export async function shareFileOrFallback({
       navigator.canShare({ files: [file] })
     ) {
       await navigator.share({
-        title: SHOP_BRAND.name,
+        title: brand.name,
         text: textMessage,
         files: [file],
       });
