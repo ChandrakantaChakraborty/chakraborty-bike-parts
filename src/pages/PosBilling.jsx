@@ -35,15 +35,14 @@ import {
 
 function normalizeIndianPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
-  if (digits.length >= 10) {
-    return digits.slice(-10);
-  }
+  if (digits.length >= 10) return digits.slice(-10);
   return digits;
 }
 
 export default function PosBilling() {
   const auth = useAuth?.() || {};
   const shop = auth.shop || null;
+  const shopId = auth.shopId || shop?.id || null;
   const shopDisplayName = shop?.name || shop?.shop_name || 'Shop';
   const shopBrandPayload = {
     name: shopDisplayName,
@@ -73,7 +72,6 @@ export default function PosBilling() {
   const [scanning, setScanning] = useState(false);
   const [startingCamera, setStartingCamera] = useState(false);
 
-  // কাস্টমারদের অনলাইন অর্ডার ইনবক্স
   const [customerOrders, setCustomerOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [showOrdersPanel, setShowOrdersPanel] = useState(true);
@@ -81,7 +79,6 @@ export default function PosBilling() {
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [updatingOrderId, setUpdatingOrderId] = useState(null);
 
-  // পুরনো কাস্টমার সাজেশন (ডিউসহ ও ডিউছাড়া)
   const [customerSuggestions, setCustomerSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
@@ -93,36 +90,50 @@ export default function PosBilling() {
   const customerBoxRef = useRef(null);
   const scannerContainerId = 'pos-qr-scanner';
 
-  const loadParts = async () => {
+  const loadParts = useCallback(async () => {
+    if (!shopId) {
+      setParts([]);
+      setLoadingParts(false);
+      return;
+    }
     setLoadingParts(true);
     setError('');
     const { data, error: fetchError } = await supabase
       .from('parts')
       .select('*')
+      .eq('shop_id', shopId)
       .order('part_name', { ascending: true });
     if (fetchError) {
       setError(fetchError.message || 'Parts লোড করা যায়নি');
+      setParts([]);
     } else {
       setParts(data || []);
     }
     setLoadingParts(false);
-  };
+  }, [shopId]);
 
   const loadCustomerOrders = useCallback(async () => {
+    if (!shopId) {
+      setCustomerOrders([]);
+      setLoadingOrders(false);
+      return;
+    }
     setLoadingOrders(true);
     const { data, error: ordErr } = await supabase
       .from('customer_orders')
       .select('*')
+      .eq('shop_id', shopId)
       .order('created_at', { ascending: false })
       .limit(40);
 
     if (ordErr) {
       setError((prev) => prev || `Customer orders লোড হয়নি: ${ordErr.message}`);
+      setCustomerOrders([]);
     } else {
       setCustomerOrders(data || []);
     }
     setLoadingOrders(false);
-  }, []);
+  }, [shopId]);
 
   const stopScanner = useCallback(async () => {
     const activeScanner = scannerRef.current;
@@ -141,7 +152,7 @@ export default function PosBilling() {
     loadCustomerOrders();
 
     const channel = supabase
-      .channel('pos-customer-orders-live')
+      .channel(`pos-customer-orders-live-${shopId || 'none'}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'customer_orders' },
@@ -153,10 +164,7 @@ export default function PosBilling() {
       if (document.hidden) stopScanner();
     };
     const handleOutsideClick = (e) => {
-      if (
-        customerBoxRef.current &&
-        !customerBoxRef.current.contains(e.target)
-      ) {
+      if (customerBoxRef.current && !customerBoxRef.current.contains(e.target)) {
         setShowSuggestions(false);
       }
     };
@@ -170,11 +178,12 @@ export default function PosBilling() {
       stopSafeScanner(scannerRef.current);
       scannerRef.current = null;
     };
-  }, [loadCustomerOrders, stopScanner]);
+  }, [loadCustomerOrders, loadParts, shopId, stopScanner]);
 
   const handlePickFromContacts = async () => {
     setError('');
     setMessage('');
+    if (!shopId) return;
 
     if (navigator.contacts && typeof navigator.contacts.select === 'function') {
       try {
@@ -197,6 +206,7 @@ export default function PosBilling() {
     const { data, error: lookupErr } = await supabase
       .from('bills')
       .select('customer_name, customer_phone')
+      .eq('shop_id', shopId)
       .not('customer_phone', 'is', null)
       .ilike('customer_name', q ? `%${q}%` : '%')
       .order('created_at', { ascending: false })
@@ -240,11 +250,7 @@ export default function PosBilling() {
       prev.map((item) => {
         const unitPrice = getUnitPrice(item.part, customerType);
         const qtyNum = Math.max(1, Number(item.qty) || 1);
-        return {
-          ...item,
-          unitPrice,
-          lineTotal: unitPrice * qtyNum,
-        };
+        return { ...item, unitPrice, lineTotal: unitPrice * qtyNum };
       })
     );
     setAdminPinApproved(false);
@@ -289,7 +295,6 @@ export default function PosBilling() {
     [customerType]
   );
 
-  // কাস্টমার অর্ডার থেকে সরাসরি POS কার্টে লোড
   const handleLoadOrderToCart = (order) => {
     setError('');
     setMessage('');
@@ -347,12 +352,14 @@ export default function PosBilling() {
   };
 
   const handleUpdateOrderStatus = async (orderId, nextStatus, orderObj = null) => {
+    if (!shopId) return;
     setUpdatingOrderId(orderId);
     setError('');
     const { error: updErr } = await supabase
       .from('customer_orders')
       .update({ status: nextStatus })
-      .eq('id', orderId);
+      .eq('id', orderId)
+      .eq('shop_id', shopId);
 
     if (updErr) {
       setError(`অর্ডার স্ট্যাটাস আপডেট হয়নি: ${updErr.message}`);
@@ -583,64 +590,57 @@ export default function PosBilling() {
   })();
 
   const isDueBill = sellOnDue || paymentMethod === 'due';
-  const diffAmount = Math.max(
-    0,
-    Number((totalAmount - effectivePaid).toFixed(2))
-  );
+  const diffAmount = Math.max(0, Number((totalAmount - effectivePaid).toFixed(2)));
   const discountAmount = isDueBill ? 0 : diffAmount;
   const dueAmount = isDueBill ? diffAmount : 0;
   const isBelowMinPrice =
-    !isDueBill &&
-    cart.length > 0 &&
-    paidInput !== '' &&
-    effectivePaid < totalMinAllowed;
+    !isDueBill && cart.length > 0 && paidInput !== '' && effectivePaid < totalMinAllowed;
 
-  const fetchOldDueInfo = async (nameValue, phoneValue) => {
-    const cleanName = toTitleCase(nameValue || '');
-    const cleanPhone = String(phoneValue || '')
-      .replace(/\D/g, '')
-      .slice(0, 10);
-    if (!cleanPhone && cleanName.length < 2) return null;
+  const fetchOldDueInfo = useCallback(
+    async (nameValue, phoneValue) => {
+      if (!shopId) return null;
+      const cleanName = toTitleCase(nameValue || '');
+      const cleanPhone = String(phoneValue || '').replace(/\D/g, '').slice(0, 10);
+      if (!cleanPhone && cleanName.length < 2) return null;
 
-    let query = supabase
-      .from('bills')
-      .select('id, bill_number, customer_name, customer_phone, due_amount')
-      .gt('due_amount', 0);
+      let query = supabase
+        .from('bills')
+        .select('id, bill_number, customer_name, customer_phone, due_amount')
+        .eq('shop_id', shopId)
+        .gt('due_amount', 0);
 
-    if (cleanPhone) query = query.eq('customer_phone', cleanPhone);
-    else query = query.ilike('customer_name', `%${cleanName}%`);
+      if (cleanPhone) query = query.eq('customer_phone', cleanPhone);
+      else query = query.ilike('customer_name', `%${cleanName}%`);
 
-    const { data, error: dueErr } = await query;
-    if (dueErr || !data || data.length === 0) return null;
+      const { data, error: dueErr } = await query;
+      if (dueErr || !data || data.length === 0) return null;
 
-    const oldDueTotal = data.reduce(
-      (sum, b) => sum + Number(b.due_amount || 0),
-      0
-    );
-    const matchedCustomers = [];
-    const seen = new Set();
-    for (const b of data) {
-      const name = toTitleCase(b.customer_name || '') || 'নাম নেই';
-      const phone = String(b.customer_phone || '').trim();
-      const key = `${name.toLowerCase()}|${phone}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        matchedCustomers.push({ name, phone });
+      const oldDueTotal = data.reduce((sum, b) => sum + Number(b.due_amount || 0), 0);
+      const matchedCustomers = [];
+      const seen = new Set();
+      for (const b of data) {
+        const name = toTitleCase(b.customer_name || '') || 'নাম নেই';
+        const phone = String(b.customer_phone || '').trim();
+        const key = `${name.toLowerCase()}|${phone}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          matchedCustomers.push({ name, phone });
+        }
       }
-    }
-    return {
-      total: Number(oldDueTotal.toFixed(2)),
-      billsCount: data.length,
-      customers: matchedCustomers,
-    };
-  };
+      return {
+        total: Number(oldDueTotal.toFixed(2)),
+        billsCount: data.length,
+        customers: matchedCustomers,
+      };
+    },
+    [shopId]
+  );
 
-  // পুরনো কাস্টমারদের সাজেশন (ডিউ থাকলে তাও দেখাবে, ডিউ না থাকলেও দেখাবে)
   useEffect(() => {
     const qName = customerName.trim();
     const qPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
 
-    if (!qName && !qPhone) {
+    if (!shopId || (!qName && !qPhone)) {
       setCustomerSuggestions([]);
       return;
     }
@@ -652,6 +652,7 @@ export default function PosBilling() {
         let query = supabase
           .from('bills')
           .select('customer_name, customer_phone, due_amount, created_at')
+          .eq('shop_id', shopId)
           .not('customer_name', 'is', null)
           .not('customer_phone', 'is', null)
           .order('created_at', { ascending: false })
@@ -700,9 +701,7 @@ export default function PosBilling() {
           })
           .slice(0, 6);
 
-        if (!cancelled) {
-          setCustomerSuggestions(matchedList);
-        }
+        if (!cancelled) setCustomerSuggestions(matchedList);
       } finally {
         if (!cancelled) setLoadingSuggestions(false);
       }
@@ -712,13 +711,12 @@ export default function PosBilling() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [customerName, customerPhone]);
+  }, [customerName, customerPhone, shopId]);
 
-  // Cash / UPI / Due — যেকোনো পেমেন্ট মাধ্যমেই পুরনো ডিউ থাকলে সতর্কতা দেখাবে
   useEffect(() => {
     const cleanName = toTitleCase(customerName);
     const cleanPhone = customerPhone.replace(/\D/g, '').slice(0, 10);
-    if (!cleanPhone && cleanName.length < 2) {
+    if (!shopId || (!cleanPhone && cleanName.length < 2)) {
       setCustomerDueAlert(null);
       setCheckingDue(false);
       return;
@@ -736,13 +734,17 @@ export default function PosBilling() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [customerName, customerPhone]);
+  }, [customerName, customerPhone, fetchOldDueInfo, shopId]);
 
   const handleCheckout = async (e) => {
     e.preventDefault();
     setError('');
     setMessage('');
 
+    if (!shopId) {
+      setError('দোকানের তথ্য (shop_id) পাওয়া যায়নি। আবার লগইন করে দেখুন।');
+      return;
+    }
     if (cart.length === 0) {
       setError('বিল তৈরি করার আগে কার্টে অন্তত ১টি পার্টস যোগ করুন।');
       return;
@@ -770,11 +772,7 @@ export default function PosBilling() {
       0
     );
     const finalPaid =
-      paidInput !== ''
-        ? Math.max(0, Number(paidInput) || 0)
-        : isDueBill
-          ? 0
-          : finalTotal;
+      paidInput !== '' ? Math.max(0, Number(paidInput) || 0) : isDueBill ? 0 : finalTotal;
     const finalDiff = Math.max(0, Number((finalTotal - finalPaid).toFixed(2)));
     const finalDiscount = isDueBill ? 0 : finalDiff;
     const finalDue = isDueBill ? finalDiff : 0;
@@ -820,6 +818,7 @@ export default function PosBilling() {
         .from('bills')
         .insert([
           {
+            shop_id: shopId,
             bill_number: billNumber,
             customer_type: customerType,
             customer_name: cleanName || null,
@@ -837,6 +836,7 @@ export default function PosBilling() {
       if (billError) throw billError;
 
       const itemsPayload = normalizedCart.map((item) => ({
+        shop_id: shopId,
         bill_id: billRow.id,
         part_id: item.part.id,
         part_name: item.part.part_name,
@@ -867,7 +867,8 @@ export default function PosBilling() {
         await supabase
           .from('customer_orders')
           .update({ status: 'completed' })
-          .eq('id', activeOrderId);
+          .eq('id', activeOrderId)
+          .eq('shop_id', shopId);
         setCustomerOrders((prev) =>
           prev.map((o) =>
             o.id === activeOrderId ? { ...o, status: 'completed' } : o
@@ -883,6 +884,7 @@ export default function PosBilling() {
           adminPinApproved ? ' [ADMIN PIN APPROVED]' : ''
         }`,
         metadata: {
+          shop_id: shopId,
           bill_number: billNumber,
           customer_name: cleanName || 'Walk-in Customer',
           customer_phone: cleanPhone || '-',
@@ -1007,7 +1009,6 @@ export default function PosBilling() {
 
   return (
     <div className="space-y-4">
-      {/* কাস্টমারদের অনলাইন অর্ডার ইনবক্স */}
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1566,7 +1567,6 @@ export default function PosBilling() {
               />
             </div>
 
-            {/* পুরনো কাস্টমার সাজেশন (ডিউ থাকলে লাল ব্যাজ, না থাকলে সবুজ ব্যাজ) */}
             {showSuggestions && (customerName.trim() || customerPhone.trim()) && (
               <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2 shadow-sm">
                 <div className="mb-1 flex items-center justify-between px-1">
@@ -1710,7 +1710,6 @@ export default function PosBilling() {
             <p className="text-xs text-slate-500">পুরনো ডিউ যাচাই হচ্ছে...</p>
           )}
 
-          {/* Cash, UPI বা Due — যেকোনো মোডেই পুরনো ডিউ থাকলে সতর্কতা দেখাবে */}
           {customerDueAlert && (
             <div className="space-y-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
               <p className="font-semibold">
@@ -1769,6 +1768,7 @@ export default function PosBilling() {
             type="submit"
             disabled={
               submitting ||
+              !shopId ||
               cart.length === 0 ||
               (isBelowMinPrice && !adminPinApproved)
             }
