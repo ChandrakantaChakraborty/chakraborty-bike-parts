@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Wrench, Lock, Mail, AlertCircle } from 'lucide-react';
+import { Store, Lock, Mail, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function Login() {
@@ -14,7 +14,7 @@ export default function Login() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const { error } = await signIn(email, password);
+    const { error } = await signIn(email.trim(), password);
     if (!error) {
       navigate(redirectTo, { replace: true });
     }
@@ -25,11 +25,11 @@ export default function Login() {
       <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-            <Wrench className="w-6 h-6" />
+            <Store className="w-6 h-6" />
           </div>
           <div>
             <h1 className="text-xl font-extrabold text-slate-900">
-              MotoParts POS & Audit
+              ShopFlow POS & Audit
             </h1>
             <p className="text-xs text-slate-500">
               Cloud Inventory, Billing & Anti-Theft System
@@ -57,7 +57,7 @@ export default function Login() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="staff1@shop.com"
+                placeholder="owner@shop.com"
                 className="w-full pl-10 pr-3 py-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
