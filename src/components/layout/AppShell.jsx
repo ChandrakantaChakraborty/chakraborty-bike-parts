@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useAuditLock } from '../../App';
@@ -13,8 +13,19 @@ import {
   Type,
 } from 'lucide-react';
 
+function getBusinessBadge(businessType) {
+  switch (businessType) {
+    case 'grocery':
+      return { label: 'Grocery', inventoryLabel: 'Stock' };
+    case 'stationery':
+      return { label: 'Stationery', inventoryLabel: 'Stock' };
+    default:
+      return { label: 'Parts', inventoryLabel: 'Parts' };
+  }
+}
+
 export function AppShell({ title, children }) {
-  const { profile, shop, isOwner, role, logout, signOut } = useAuth();
+  const { profile, shop, businessType, isOwner, role, logout, signOut } = useAuth();
   const { auditLocked } = useAuditLock();
   const { pathname } = useLocation();
   const [largeFont, setLargeFont] = useState(false);
@@ -30,6 +41,12 @@ export function AppShell({ title, children }) {
   const ownerAccess =
     Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
   const lockActive = ownerAccess && Boolean(auditLocked);
+
+  const resolvedBusinessType = businessType || shop?.business_type || 'bike_parts';
+  const verticalMeta = useMemo(
+    () => getBusinessBadge(resolvedBusinessType),
+    [resolvedBusinessType]
+  );
 
   const shopDisplayName =
     shop?.name ||
@@ -75,7 +92,12 @@ export function AppShell({ title, children }) {
       ownerOnly: false,
     },
     { to: '/cash-closing', label: 'Cash', icon: Wallet, ownerOnly: false },
-    { to: '/inventory', label: 'Parts', icon: Boxes, ownerOnly: true },
+    {
+      to: '/inventory',
+      label: verticalMeta.inventoryLabel,
+      icon: Boxes,
+      ownerOnly: true,
+    },
     { to: '/logs', label: 'Logs', icon: ShieldAlert, ownerOnly: true },
     { to: '/ai', label: 'AI', icon: Sparkles, ownerOnly: true },
   ];
@@ -89,9 +111,16 @@ export function AppShell({ title, children }) {
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-4 py-3">
           <div className="min-w-0">
-            <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
-              {shopDisplayName}
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
+                {shopDisplayName}
+              </p>
+              {roleText !== 'super_admin' && (
+                <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                  {verticalMeta.label}
+                </span>
+              )}
+            </div>
             <div className="mt-0.5 flex items-center gap-2">
               <h1 className="truncate text-base font-bold text-slate-900">
                 {title}
