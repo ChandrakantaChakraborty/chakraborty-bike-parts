@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useAuditLock } from '../../App';
+import ShopSettingsModal from '../ShopSettingsModal';
 import {
   Receipt,
   Boxes,
@@ -11,6 +12,7 @@ import {
   Sparkles,
   LogOut,
   Type,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 function getBusinessBadge(businessType) {
@@ -25,10 +27,20 @@ function getBusinessBadge(businessType) {
 }
 
 export function AppShell({ title, children }) {
-  const { profile, shop, businessType, isOwner, role, logout, signOut } = useAuth();
+  const {
+    profile,
+    shop,
+    businessType,
+    isOwner,
+    role,
+    logout,
+    signOut,
+    refreshAuth,
+  } = useAuth();
   const { auditLocked } = useAuditLock();
   const { pathname } = useLocation();
   const [largeFont, setLargeFont] = useState(false);
+  const [showShopSettings, setShowShopSettings] = useState(false);
 
   useEffect(() => {
     document.documentElement.style.fontSize = largeFont ? '19px' : '16px';
@@ -83,6 +95,18 @@ export function AppShell({ title, children }) {
     window.location.replace('/login');
   };
 
+  const handleShopSettingsSaved = async () => {
+    if (typeof refreshAuth === 'function') {
+      try {
+        await refreshAuth();
+        return;
+      } catch {
+        // Fallback to reload if refreshAuth fails.
+      }
+    }
+    window.location.reload();
+  };
+
   const allNavItems = [
     { to: '/pos', label: 'POS Bill', icon: Receipt, ownerOnly: false },
     {
@@ -135,6 +159,19 @@ export function AppShell({ title, children }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {ownerAccess && shop?.id && (
+              <button
+                type="button"
+                onClick={() => setShowShopSettings(true)}
+                title="দোকানের ধরন ও সেটিংস"
+                aria-label="Shop Settings"
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Shop Type</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setLargeFont((prev) => !prev)}
@@ -207,6 +244,14 @@ export function AppShell({ title, children }) {
           })}
         </div>
       </nav>
+
+      {showShopSettings && (
+        <ShopSettingsModal
+          shop={shop}
+          onClose={() => setShowShopSettings(false)}
+          onSaved={handleShopSettingsSaved}
+        />
+      )}
     </div>
   );
 }
