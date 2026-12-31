@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../config/supabase';
 import { useAuth } from '../context/AuthContext';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import { toTitleCase } from '../utils/textFormat';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
+import WeightPriceModal from '../components/WeightPriceModal';
 import {
   Camera,
   CheckCircle2,
@@ -39,10 +40,53 @@ function normalizeIndianPhone(rawPhone) {
   return digits;
 }
 
+function getPosLabels(businessType) {
+  switch (businessType) {
+    case 'grocery':
+      return {
+        selectTitle: 'পণ্য নির্বাচন',
+        searchPlaceholder: 'পণ্যের নাম, কোড বা বারকোড খুঁজুন...',
+        emptyList: 'কোনো পণ্য পাওয়া যায়নি।',
+        customerPlaceholder: 'যেমন: Raju Das',
+      };
+    case 'stationery':
+      return {
+        selectTitle: 'আইটেম নির্বাচন',
+        searchPlaceholder: 'আইটেমের নাম, কোড বা বারকোড খুঁজুন...',
+        emptyList: 'কোনো আইটেম পাওয়া যায়নি।',
+        customerPlaceholder: 'যেমন: Suman Roy',
+      };
+    default:
+      return {
+        selectTitle: 'পার্টস নির্বাচন',
+        searchPlaceholder: 'পার্টসের নাম, নম্বর বা বারকোড খুঁজুন...',
+        emptyList: 'কোনো পার্টস পাওয়া যায়নি।',
+        customerPlaceholder: 'যেমন: Raju Garage',
+      };
+  }
+}
+
 export default function PosBilling() {
   const auth = useAuth?.() || {};
   const shop = auth.shop || null;
   const shopId = auth.shopId || shop?.id || null;
+  const businessType = auth.businessType || shop?.business_type || 'bike_parts';
+  const shopFeatures = useMemo(() => {
+    if (auth.shopFeatures) return auth.shopFeatures;
+    const isBike = businessType === 'bike_parts';
+    const isGrocery = businessType === 'grocery';
+    return {
+      businessType,
+      fastSelection: isGrocery,
+      enableWeightBilling: isGrocery,
+      enableMechanicRate: isBike,
+      enableBikeModel: isBike,
+      enableRackLocation: isBike,
+    };
+  }, [auth.shopFeatures, businessType]);
+
+  const labels = useMemo(() => getPosLabels(businessType), [businessType]);
+
   const shopDisplayName = shop?.name || shop?.shop_name || 'Shop';
   const shopBrandPayload = {
     name: shopDisplayName,
@@ -61,6 +105,7 @@ export default function PosBilling() {
   const [sellOnDue, setSellOnDue] = useState(false);
   const [adminPinApproved, setAdminPinApproved] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
+  const [weightTargetPart, setWeightTargetPart] = useState(null);
   const [cart, setCart] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [sharingType, setSharingType] = useState('');
@@ -90,6 +135,12 @@ export default function PosBilling() {
   const customerBoxRef = useRef(null);
   const scannerContainerId = 'pos-qr-scanner';
 
+  useEffect(() => {
+    if (!shopFeatures.enableMechanicRate && customerType === 'mechanic') {
+      setCustomerType('retail');
+    }
+  }, [shopFeatures.enableMechanicRate, customerType]);
+
   const loadParts = useCallback(async () => {
     if (!shopId) {
       setParts([]);
@@ -104,7 +155,7 @@ export default function PosBilling() {
       .eq('shop_id', shopId)
       .order('part_name', { ascending: true });
     if (fetchError) {
-      setError(fetchError.message || 'Parts লোড করা যায়নি');
+      setError(fetchError.message || 'আইটেম লোড করা যায়নি');
       setParts([]);
     } else {
       setParts(data || []);
@@ -226,35 +277,47 @@ export default function PosBilling() {
     );
   };
 
-  const getUnitPrice = (part, type = customerType) => {
-    if (type === 'mechanic') {
-      const mech = Number(part.mechanic_rate ?? part.mechanic_price);
-      if (mech > 0) return mech;
-    }
-    return Number(part.retail_mrp ?? part.retail_price ?? 0);
-  };
+  const getUnitPrice = useCallback(
+    (part, type = customerType) => {
+      if (shopFeatures.enableMechanicRate && type === 'mechanic') {
+        const mech = Number(part.mechanic_rate ?? part.mechanic_price);
+        if (mech > 0) return mech;
+      }
+      return Number(part.retail_mrp ?? part.retail_price ?? 0);
+    },
+    [customerType, shopFeatures.enableMechanicRate]
+  );
 
-  const getMinUnitPrice = (part, type = customerType) => {
-    if (type === 'mechanic') {
-      const minMech = Number(part.min_mechanic_price);
-      if (Number.isFinite(minMech) && minMech > 0) return minMech;
-      return getUnitPrice(part, 'mechanic');
-    }
-    const minRet = Number(part.min_retail_price);
-    if (Number.isFinite(minRet) && minRet > 0) return minRet;
-    return getUnitPrice(part, 'retail');
-  };
+  const getMinUnitPrice = useCallback(
+    (part, type = customerType) => {
+      if (shopFeatures.enableMechanicRate && type === 'mechanic') {
+        const minMech = Number(part.min_mechanic_price);
+        if (Number.isFinite(minMech) && minMech > 0) return minMech;
+        return getUnitPrice(part, 'mechanic');
+      }
+      const minRet = Number(part.min_retail_price);
+      if (Number.isFinite(minRet) && minRet > 0) return minRet;
+      return getUnitPrice(part, 'retail');
+    },
+    [customerType, getUnitPrice, shopFeatures.enableMechanicRate]
+  );
 
   useEffect(() => {
     setCart((prev) =>
       prev.map((item) => {
         const unitPrice = getUnitPrice(item.part, customerType);
-        const qtyNum = Math.max(1, Number(item.qty) || 1);
-        return { ...item, unitPrice, lineTotal: unitPrice * qtyNum };
+        const isWeight = item.unitLabel === 'kg' || item.part.unit_type === 'weight';
+        const qtyNum = isWeight
+          ? Math.max(0.001, Number(item.qty) || 0.001)
+          : Math.max(1, Number(item.qty) || 1);
+        const lineTotal = isWeight
+          ? Number((unitPrice * qtyNum).toFixed(2))
+          : unitPrice * qtyNum;
+        return { ...item, unitPrice, lineTotal };
       })
     );
     setAdminPinApproved(false);
-  }, [customerType]);
+  }, [customerType, getUnitPrice]);
 
   useEffect(() => {
     setAdminPinApproved(false);
@@ -264,7 +327,7 @@ export default function PosBilling() {
     (part) => {
       setError('');
       setMessage('');
-      const partLabel = part.part_name || part.name || 'Part';
+      const partLabel = part.part_name || part.name || 'Item';
       const available = Number(part.current_stock ?? part.stock_qty ?? 0);
       if (available <= 0) {
         setError(`"${partLabel}"-এর স্টক নেই (0)।`);
@@ -272,11 +335,13 @@ export default function PosBilling() {
       }
       const unitPrice = getUnitPrice(part, customerType);
       setCart((prev) => {
-        const idx = prev.findIndex((x) => x.part.id === part.id);
+        const idx = prev.findIndex(
+          (x) => x.part.id === part.id && x.unitLabel !== 'kg'
+        );
         if (idx > -1) {
           const currentQty = Math.max(1, Number(prev[idx].qty) || 1);
           if (currentQty + 1 > available) {
-            setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} পিস আছে।`);
+            setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} আছে।`);
             return prev;
           }
           const nextQty = currentQty + 1;
@@ -289,10 +354,65 @@ export default function PosBilling() {
           };
           return updated;
         }
-        return [...prev, { part, qty: 1, unitPrice, lineTotal: unitPrice }];
+        return [
+          ...prev,
+          { part, qty: 1, unitPrice, lineTotal: unitPrice, unitLabel: 'pcs' },
+        ];
       });
     },
-    [customerType]
+    [customerType, getUnitPrice]
+  );
+
+  const handleSelectPart = useCallback(
+    (part) => {
+      const isWeightItem =
+        shopFeatures.enableWeightBilling && part.unit_type === 'weight';
+      if (isWeightItem) {
+        setError('');
+        setMessage('');
+        const available = Number(part.current_stock ?? part.stock_qty ?? 0);
+        if (available <= 0) {
+          setError(`"${part.part_name || part.name || 'Item'}"-এর স্টক নেই (0 kg)।`);
+          return;
+        }
+        setWeightTargetPart(part);
+        return;
+      }
+      addToCart(part);
+    },
+    [addToCart, shopFeatures.enableWeightBilling]
+  );
+
+  const handleConfirmWeightItem = useCallback(
+    ({ qty, unitPrice, lineTotal, unitLabel }) => {
+      if (!weightTargetPart) return;
+      const part = weightTargetPart;
+      setCart((prev) => {
+        const idx = prev.findIndex(
+          (x) => x.part.id === part.id && x.unitLabel === 'kg'
+        );
+        if (idx > -1) {
+          const nextQty = Number((Number(prev[idx].qty || 0) + qty).toFixed(3));
+          const maxStock = Number(part.current_stock ?? part.stock_qty ?? 0);
+          const safeQty = maxStock > 0 ? Math.min(nextQty, maxStock) : nextQty;
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            qty: safeQty,
+            unitPrice,
+            lineTotal: Number((unitPrice * safeQty).toFixed(2)),
+            unitLabel: 'kg',
+          };
+          return updated;
+        }
+        return [...prev, { part, qty, unitPrice, lineTotal, unitLabel: 'kg' }];
+      });
+      setWeightTargetPart(null);
+      setMessage(
+        `${part.part_name || part.name} — ${qty} kg (₹${lineTotal}) কার্টে যোগ হয়েছে।`
+      );
+    },
+    [weightTargetPart]
   );
 
   const handleLoadOrderToCart = (order) => {
@@ -315,22 +435,27 @@ export default function PosBilling() {
       );
 
       if (!matchedPart) {
-        skippedNames.push(row.name || 'Unknown Part');
+        skippedNames.push(row.name || 'Unknown Item');
         continue;
       }
 
       const available = Number(
         matchedPart.current_stock ?? matchedPart.stock_qty ?? 0
       );
-      const requestedQty = Math.max(1, Number(row.qty) || 1);
-      const safeQty = available > 0 ? Math.min(requestedQty, available) : 1;
+      const isWeight =
+        shopFeatures.enableWeightBilling && matchedPart.unit_type === 'weight';
+      const requestedQty = isWeight
+        ? Math.max(0.05, Number(row.qty) || 0.5)
+        : Math.max(1, Number(row.qty) || 1);
+      const safeQty = available > 0 ? Math.min(requestedQty, available) : requestedQty;
       const unitPrice = getUnitPrice(matchedPart, customerType);
 
       nextCart.push({
         part: matchedPart,
         qty: safeQty,
         unitPrice,
-        lineTotal: unitPrice * safeQty,
+        lineTotal: Number((unitPrice * safeQty).toFixed(2)),
+        unitLabel: isWeight ? 'kg' : 'pcs',
       });
     }
 
@@ -342,7 +467,7 @@ export default function PosBilling() {
 
     if (skippedNames.length > 0) {
       setError(
-        `কাস্টমারের তথ্য বসেছে, তবে এই আইটেমগুলো Parts লিস্টে মেলেনি: ${skippedNames.join(', ')}`
+        `কাস্টমারের তথ্য বসেছে, তবে এই আইটেমগুলো লিস্টে মেলেনি: ${skippedNames.join(', ')}`
       );
     } else {
       setMessage(
@@ -398,9 +523,9 @@ export default function PosBilling() {
           (p.sku || '').toLowerCase() === code
       );
       if (matched) {
-        addToCart(matched);
+        handleSelectPart(matched);
         setMessage(
-          `স্ক্যান ও কার্টে যুক্ত: ${matched.part_name} (${
+          `স্ক্যান হয়েছে: ${matched.part_name} (${
             matched.part_number || matched.barcode || ''
           })`
         );
@@ -410,7 +535,7 @@ export default function PosBilling() {
       }
       await stopScanner();
     },
-    [parts, addToCart, stopScanner]
+    [parts, handleSelectPart, stopScanner]
   );
 
   const startScanner = async () => {
@@ -515,69 +640,85 @@ export default function PosBilling() {
     }
   };
 
-  const updateCartQty = (partId, delta) => {
+  const updateCartQty = (partId, unitLabel, delta) => {
     setError('');
     setCart((prev) =>
       prev
         .map((item) => {
-          if (item.part.id !== partId) return item;
-          const currentQty = Math.max(1, Number(item.qty) || 1);
-          const nextQty = currentQty + delta;
+          if (item.part.id !== partId || item.unitLabel !== unitLabel) return item;
+          const isWeight = unitLabel === 'kg';
+          const step = isWeight ? 0.25 : 1;
+          const currentQty = Number(item.qty) || 0;
+          const nextQty = Number((currentQty + delta * step).toFixed(3));
           if (nextQty <= 0) return null;
           const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
           if (nextQty > maxStock) {
             setError(
-              `"${item.part.part_name || 'Part'}"-এর স্টক ${maxStock} পিসের বেশি নয়।`
+              `"${item.part.part_name || 'Item'}"-এর স্টক ${maxStock} ${
+                isWeight ? 'kg' : 'pcs'
+              } এর বেশি নয়।`
             );
             return item;
           }
-          return { ...item, qty: nextQty, lineTotal: item.unitPrice * nextQty };
+          return {
+            ...item,
+            qty: nextQty,
+            lineTotal: Number((item.unitPrice * nextQty).toFixed(2)),
+          };
         })
         .filter(Boolean)
     );
   };
 
-  const setCartQty = (partId, rawValue) => {
+  const setCartQty = (partId, unitLabel, rawValue) => {
     setError('');
     if (rawValue === '') {
       setCart((prev) =>
         prev.map((item) =>
-          item.part.id === partId ? { ...item, qty: '', lineTotal: 0 } : item
+          item.part.id === partId && item.unitLabel === unitLabel
+            ? { ...item, qty: '', lineTotal: 0 }
+            : item
         )
       );
       return;
     }
-    const parsed = parseInt(rawValue, 10);
+    const isWeight = unitLabel === 'kg';
+    const parsed = isWeight ? parseFloat(rawValue) : parseInt(rawValue, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) return;
     setCart((prev) =>
       prev.map((item) => {
-        if (item.part.id !== partId) return item;
+        if (item.part.id !== partId || item.unitLabel !== unitLabel) return item;
         const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
         if (parsed > maxStock) {
           setError(
-            `"${item.part.part_name || 'Part'}"-এর স্টক ${maxStock} পিসের বেশি নয়।`
+            `"${item.part.part_name || 'Item'}"-এর স্টক ${maxStock} এর বেশি নয়।`
           );
           return {
             ...item,
             qty: maxStock,
-            lineTotal: item.unitPrice * maxStock,
+            lineTotal: Number((item.unitPrice * maxStock).toFixed(2)),
           };
         }
-        return { ...item, qty: parsed, lineTotal: item.unitPrice * parsed };
+        return {
+          ...item,
+          qty: parsed,
+          lineTotal: Number((item.unitPrice * parsed).toFixed(2)),
+        };
       })
     );
   };
 
-  const removeFromCart = (partId) => {
-    setCart((prev) => prev.filter((item) => item.part.id !== partId));
+  const removeFromCart = (partId, unitLabel) => {
+    setCart((prev) =>
+      prev.filter((item) => !(item.part.id === partId && item.unitLabel === unitLabel))
+    );
   };
 
-  const totalAmount = cart.reduce(
-    (sum, item) => sum + Number(item.lineTotal || 0),
-    0
+  const totalAmount = Number(
+    cart.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0).toFixed(2)
   );
   const totalMinAllowed = cart.reduce((sum, item) => {
-    const qtyNum = Math.max(1, Number(item.qty) || 1);
+    const qtyNum = Math.max(0.001, Number(item.qty) || 0);
     return sum + getMinUnitPrice(item.part, customerType) * qtyNum;
   }, 0);
 
@@ -746,7 +887,7 @@ export default function PosBilling() {
       return;
     }
     if (cart.length === 0) {
-      setError('বিল তৈরি করার আগে কার্টে অন্তত ১টি পার্টস যোগ করুন।');
+      setError('বিল তৈরি করার আগে কার্টে অন্তত ১টি আইটেম যোগ করুন।');
       return;
     }
     if (isBelowMinPrice && !adminPinApproved) {
@@ -757,19 +898,23 @@ export default function PosBilling() {
     }
 
     const normalizedCart = cart.map((item) => {
-      const qtyNum = Math.max(1, parseInt(item.qty, 10) || 1);
+      const isWeight = item.unitLabel === 'kg';
+      const qtyNum = isWeight
+        ? Math.max(0.001, parseFloat(item.qty) || 0.001)
+        : Math.max(1, parseInt(item.qty, 10) || 1);
       const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
       const safeQty = maxStock > 0 ? Math.min(qtyNum, maxStock) : qtyNum;
       return {
         ...item,
         qty: safeQty,
-        lineTotal: Number(item.unitPrice || 0) * safeQty,
+        lineTotal: Number((Number(item.unitPrice || 0) * safeQty).toFixed(2)),
       };
     });
 
-    const finalTotal = normalizedCart.reduce(
-      (sum, item) => sum + Number(item.lineTotal || 0),
-      0
+    const finalTotal = Number(
+      normalizedCart
+        .reduce((sum, item) => sum + Number(item.lineTotal || 0), 0)
+        .toFixed(2)
     );
     const finalPaid =
       paidInput !== '' ? Math.max(0, Number(paidInput) || 0) : isDueBill ? 0 : finalTotal;
@@ -1276,32 +1421,37 @@ export default function PosBilling() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-base font-bold text-slate-900">
-              পার্টস নির্বাচন ({customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})
+              {labels.selectTitle}
+              {shopFeatures.enableMechanicRate
+                ? ` (${customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})`
+                : ''}
             </h2>
-            <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setCustomerType('retail')}
-                className={`rounded-md px-3 py-1.5 ${
-                  customerType === 'retail'
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-600'
-                }`}
-              >
-                Retail
-              </button>
-              <button
-                type="button"
-                onClick={() => setCustomerType('mechanic')}
-                className={`rounded-md px-3 py-1.5 ${
-                  customerType === 'mechanic'
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-600'
-                }`}
-              >
-                Mechanic
-              </button>
-            </div>
+            {shopFeatures.enableMechanicRate && (
+              <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setCustomerType('retail')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    customerType === 'retail'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Retail
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomerType('mechanic')}
+                  className={`rounded-md px-3 py-1.5 ${
+                    customerType === 'mechanic'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Mechanic
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -1309,7 +1459,7 @@ export default function PosBilling() {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="পার্টসের নাম, নম্বর বা বারকোড খুঁজুন..."
+                placeholder={labels.searchPlaceholder}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-blue-600 focus:outline-none"
@@ -1370,18 +1520,61 @@ export default function PosBilling() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             {loadingParts ? (
               <p className="py-8 text-center text-sm text-slate-500">
-                পার্টস লোড হচ্ছে...
+                লোড হচ্ছে...
               </p>
             ) : filteredParts.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500">
-                কোনো পার্টস পাওয়া যায়নি।
+                {labels.emptyList}
               </p>
+            ) : shopFeatures.fastSelection ? (
+              <div className="grid max-h-[480px] grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2">
+                {filteredParts.map((part) => {
+                  const rate = getUnitPrice(part, customerType);
+                  const stock = Number(part.current_stock ?? part.stock_qty ?? 0);
+                  const outOfStock = stock <= 0;
+                  const isWeightItem =
+                    shopFeatures.enableWeightBilling && part.unit_type === 'weight';
+
+                  return (
+                    <button
+                      key={part.id}
+                      type="button"
+                      disabled={outOfStock}
+                      onClick={() => handleSelectPart(part)}
+                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left transition hover:border-blue-500 hover:bg-blue-50/40 disabled:opacity-50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-lg font-extrabold leading-snug text-slate-900 sm:text-xl">
+                          {part.part_name || part.name}
+                        </span>
+                        {isWeightItem && (
+                          <span className="shrink-0 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                            kg
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
+                        <span className="text-xs font-semibold text-slate-600">
+                          স্টক: {stock} {isWeightItem ? 'kg' : 'pcs'}
+                        </span>
+                        <span className="text-sm font-extrabold text-blue-700">
+                          ₹{rate}
+                          {isWeightItem ? '/kg' : ''}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
               <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
                 {filteredParts.map((part) => {
                   const rate = getUnitPrice(part, customerType);
                   const stock = Number(part.current_stock ?? part.stock_qty ?? 0);
                   const outOfStock = stock <= 0;
+                  const isWeightItem =
+                    shopFeatures.enableWeightBilling && part.unit_type === 'weight';
+
                   return (
                     <div
                       key={part.id}
@@ -1390,31 +1583,37 @@ export default function PosBilling() {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-semibold text-slate-900">
-                            {part.part_name}
+                            {part.part_name || part.name}
                           </span>
-                          {part.rack_location && (
+                          {isWeightItem && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              ওজন (kg)
+                            </span>
+                          )}
+                          {shopFeatures.enableRackLocation && part.rack_location && (
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
                               {part.rack_location}
                             </span>
                           )}
                         </div>
                         <p className="text-xs text-slate-500">
-                          Part No: {part.part_number || part.sku || '-'} • Stock:{' '}
-                          {stock}
+                          Code: {part.part_number || part.sku || '-'} • Stock: {stock}{' '}
+                          {isWeightItem ? 'kg' : 'pcs'}
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-sm font-bold text-slate-900">
                           ₹{rate}
+                          {isWeightItem ? '/kg' : ''}
                         </span>
                         <button
                           type="button"
                           disabled={outOfStock}
-                          onClick={() => addToCart(part)}
+                          onClick={() => handleSelectPart(part)}
                           className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:bg-slate-300"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          যোগ
+                          {isWeightItem ? 'ওজন/দাম' : 'যোগ'}
                         </button>
                       </div>
                     </div>
@@ -1448,85 +1647,113 @@ export default function PosBilling() {
 
           {cart.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-sm text-slate-500">
-              কার্ট খালি। ওপরে পার্টস থেকে যোগ চাপুন।
+              কার্ট খালি। বাম দিক থেকে আইটেম যোগ করুন।
             </p>
           ) : (
             <div className="max-h-64 space-y-2 overflow-y-auto">
-              {cart.map((item) => (
-                <div
-                  key={item.part.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-bold text-slate-900">
-                        {item.part.part_name}
-                      </span>
-                      {item.part.rack_location && (
-                        <span className="rounded bg-slate-200/70 px-1 py-0.5 text-[10px] text-slate-700">
-                          {item.part.rack_location}
+              {cart.map((item) => {
+                const isWeight = item.unitLabel === 'kg';
+                const maxStock = Math.max(
+                  isWeight ? 0.001 : 1,
+                  Number(item.part.current_stock ?? item.part.stock_qty ?? 1)
+                );
+                return (
+                  <div
+                    key={`${item.part.id}-${item.unitLabel || 'pcs'}`}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-slate-900">
+                          {item.part.part_name || item.part.name}
                         </span>
-                      )}
+                        {isWeight && (
+                          <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-900">
+                            kg
+                          </span>
+                        )}
+                        {shopFeatures.enableRackLocation && item.part.rack_location && (
+                          <span className="rounded bg-slate-200/70 px-1 py-0.5 text-[10px] text-slate-700">
+                            {item.part.rack_location}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        ₹{item.unitPrice}
+                        {isWeight ? '/kg' : ''} × {item.qty || 0}{' '}
+                        {isWeight ? 'kg' : 'pcs'} ={' '}
+                        <strong className="text-slate-900">₹{item.lineTotal}</strong>
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-600">
-                      ₹{item.unitPrice} × {item.qty || 0} ={' '}
-                      <strong className="text-slate-900">₹{item.lineTotal}</strong>
-                    </p>
-                  </div>
 
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => updateCartQty(item.part.id, -1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min="1"
-                      max={Math.max(
-                        1,
-                        Number(item.part.current_stock ?? item.part.stock_qty ?? 1)
-                      )}
-                      value={item.qty}
-                      onChange={(e) => setCartQty(item.part.id, e.target.value)}
-                      onBlur={() => {
-                        if (item.qty === '' || Number(item.qty) < 1) {
-                          setCartQty(item.part.id, '1');
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCartQty(item.part.id, item.unitLabel || 'pcs', -1)
                         }
-                      }}
-                      className="w-14 rounded border border-slate-300 bg-white px-1 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => updateCartQty(item.part.id, 1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeFromCart(item.part.id)}
-                      className="ml-1 rounded p-1 text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                        className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <input
+                        type="number"
+                        inputMode={isWeight ? 'decimal' : 'numeric'}
+                        step={isWeight ? '0.001' : '1'}
+                        min={isWeight ? '0.001' : '1'}
+                        max={maxStock}
+                        value={item.qty}
+                        onChange={(e) =>
+                          setCartQty(
+                            item.part.id,
+                            item.unitLabel || 'pcs',
+                            e.target.value
+                          )
+                        }
+                        onBlur={() => {
+                          if (item.qty === '' || Number(item.qty) <= 0) {
+                            setCartQty(
+                              item.part.id,
+                              item.unitLabel || 'pcs',
+                              isWeight ? '0.25' : '1'
+                            );
+                          }
+                        }}
+                        className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCartQty(item.part.id, item.unitLabel || 'pcs', 1)
+                        }
+                        className="rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-100"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          removeFromCart(item.part.id, item.unitLabel || 'pcs')
+                        }
+                        className="ml-1 rounded p-1 text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
           <div ref={customerBoxRef} className="relative space-y-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                ক্রেতা বা মিস্ত্রির নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
+                ক্রেতার নাম {isDueBill ? '(ডিউ আছে — দিন)' : '(ঐচ্ছিক)'}
               </label>
               <input
                 type="text"
-                placeholder="যেমন: Raju Garage"
+                placeholder={labels.customerPlaceholder}
                 value={customerName}
                 onFocus={() => setShowSuggestions(true)}
                 onChange={(e) => {
@@ -1793,6 +2020,15 @@ export default function PosBilling() {
           )}
         </form>
       </div>
+
+      {weightTargetPart && (
+        <WeightPriceModal
+          part={weightTargetPart}
+          ratePerKg={getUnitPrice(weightTargetPart, customerType)}
+          onClose={() => setWeightTargetPart(null)}
+          onConfirm={handleConfirmWeightItem}
+        />
+      )}
     </div>
   );
 }
