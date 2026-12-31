@@ -26,6 +26,8 @@ import CashClosing from './pages/CashClosing';
 import ActivityLogs from './pages/ActivityLogs';
 import AiAssistant from './pages/AiAssistant';
 import CustomerCatalog from './pages/CustomerCatalog';
+import ShopRegister from './pages/ShopRegister';
+import ShopLinkFinder from './pages/ShopLinkFinder';
 import {
   DUE_SORT_OPTIONS,
   getDueLedger,
@@ -39,7 +41,15 @@ import {
 } from './services/whatsappShareService';
 
 const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
-const PUBLIC_PATHS = new Set(['/catalog']);
+
+function isPublicPath(pathname) {
+  return (
+    pathname === '/catalog' ||
+    pathname.startsWith('/catalog/') ||
+    pathname === '/register-shop' ||
+    pathname === '/find-shop-links'
+  );
+}
 
 function isOwnerOrSuperAdmin(profile, isOwner) {
   const role = String(profile?.role || '').trim().toLowerCase();
@@ -282,7 +292,7 @@ function RouterSecurityShell({ children }) {
 
   useEffect(() => {
     const currentPath = location.pathname;
-    if (PUBLIC_PATHS.has(currentPath)) {
+    if (isPublicPath(currentPath)) {
       return;
     }
     if (!SENSITIVE_PATHS.has(currentPath)) {
@@ -506,7 +516,6 @@ function DueLedgerSection() {
                 key={cust.customerKey}
                 className="rounded-lg border border-slate-200 bg-slate-50/60"
               >
-                {/* বাইরে শুধু ১টা নাম + কয়টা ডিউ আছে + মোট বাকি */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-3 text-sm">
                   <div className="min-w-[210px]">
                     <p className="font-semibold text-slate-900">
@@ -536,7 +545,6 @@ function DueLedgerSection() {
                   </div>
                 </div>
 
-                {/* খুললে তারিখ অনুযায়ী সব বিল আলাদা আলাদা */}
                 {isOpen && (
                   <div className="space-y-3 border-t border-slate-200 bg-white px-3.5 py-3.5 text-sm">
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
@@ -724,8 +732,14 @@ export default function App() {
         <BrowserRouter>
           <RouterSecurityShell>
             <Routes>
+              {/* পাবলিক ও দোকান ম্যানেজমেন্ট লিংক */}
               <Route path="/catalog" element={<CustomerCatalog />} />
+              <Route path="/catalog/:slug" element={<CustomerCatalog />} />
+              <Route path="/register-shop" element={<ShopRegister />} />
+              <Route path="/find-shop-links" element={<ShopLinkFinder />} />
+
               <Route path="/login" element={<Login />} />
+              <Route path="/app" element={<Navigate to="/pos" replace />} />
 
               <Route
                 path="/pos"
