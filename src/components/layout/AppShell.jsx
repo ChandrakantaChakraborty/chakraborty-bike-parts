@@ -16,14 +16,19 @@ import {
 } from 'lucide-react';
 
 function getBusinessBadge(businessType) {
-  switch (businessType) {
-    case 'grocery':
-      return { label: 'Grocery', inventoryLabel: 'Stock' };
-    case 'stationery':
-      return { label: 'Stationery', inventoryLabel: 'Stock' };
-    default:
-      return { label: 'Parts', inventoryLabel: 'Parts' };
+  const val = String(businessType || '').trim().toLowerCase();
+  if (val === 'grocery' || val === 'kirana') {
+    return { label: 'Grocery', inventoryLabel: 'Stock' };
   }
+  if (
+    val === 'stationery' ||
+    val === 'stationery_toys' ||
+    val === 'book_shop' ||
+    val === 'books'
+  ) {
+    return { label: 'Stationery', inventoryLabel: 'Stock' };
+  }
+  return { label: 'Parts', inventoryLabel: 'Parts' };
 }
 
 export function AppShell({ title, children }) {
@@ -50,8 +55,15 @@ export function AppShell({ title, children }) {
   }, [largeFont]);
 
   const roleText = String(profile?.role || role || '').toLowerCase();
+  const isStrictOwner = roleText === 'owner';
+  const isManager = roleText === 'super_admin';
   const ownerAccess =
     Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
+  const roleBadgeLabel = isStrictOwner
+    ? 'Owner'
+    : isManager
+      ? 'Manager'
+      : 'Staff';
   const lockActive = ownerAccess && Boolean(auditLocked);
 
   const resolvedBusinessType = businessType || shop?.business_type || 'bike_parts';
@@ -60,10 +72,7 @@ export function AppShell({ title, children }) {
     [resolvedBusinessType]
   );
 
-  const shopDisplayName =
-    shop?.name ||
-    profile?.shop_name ||
-    (roleText === 'super_admin' ? 'All Shops' : 'Shop');
+  const shopDisplayName = shop?.name || profile?.shop_name || 'Shop';
 
   const handleForceLogout = async () => {
     const signOutFn = logout || signOut;
@@ -139,18 +148,16 @@ export function AppShell({ title, children }) {
               <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
                 {shopDisplayName}
               </p>
-              {roleText !== 'super_admin' && (
-                <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
-                  {verticalMeta.label}
-                </span>
-              )}
+              <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                {verticalMeta.label}
+              </span>
             </div>
             <div className="mt-0.5 flex items-center gap-2">
               <h1 className="truncate text-base font-bold text-slate-900">
                 {title}
               </h1>
               <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
-                {ownerAccess ? 'Owner' : 'Staff'}
+                {roleBadgeLabel}
               </span>
             </div>
             <p className="truncate text-xs text-slate-500">
@@ -159,7 +166,7 @@ export function AppShell({ title, children }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {ownerAccess && shop?.id && (
+            {isStrictOwner && shop?.id && (
               <button
                 type="button"
                 onClick={() => setShowShopSettings(true)}
