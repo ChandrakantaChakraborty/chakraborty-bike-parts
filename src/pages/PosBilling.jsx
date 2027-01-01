@@ -22,6 +22,7 @@ import {
   Scale,
   Search,
   ShoppingCart,
+  Star,
   Trash2,
   X,
   ImagePlus,
@@ -189,7 +190,6 @@ function printBillReceipt(bill, shopInfo, paperSize = '58mm') {
     return;
   }
 
-  // Fallback hidden iframe if popup is blocked
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
@@ -477,6 +477,7 @@ export default function PosBilling() {
   const [loadingParts, setLoadingParts] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [posViewTab, setPosViewTab] = useState('fast');
   const [customerType, setCustomerType] = useState('retail');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -1223,7 +1224,6 @@ export default function PosBilling() {
   const totalMinAllowed = cart.reduce((sum, item) => {
     const qtyNum = Math.max(0.001, Number(item.qty) || 0);
     if (item.isPack) {
-      // Pre-configured pack price is owner-approved bulk pricing
       return sum + Number(item.unitPrice || 0) * qtyNum;
     }
     return sum + getMinUnitPrice(item.part, customerType) * qtyNum;
@@ -1649,18 +1649,31 @@ export default function PosBilling() {
     }
   };
 
+  const fastPartsCount = useMemo(
+    () => parts.filter((p) => Boolean(p.is_fast_select)).length,
+    [parts]
+  );
+
+  const isSearching = search.trim().length > 0;
+  const activeTab =
+    shopFeatures.fastSelection && fastPartsCount > 0 ? posViewTab : 'all';
+  const showFastGrid =
+    shopFeatures.fastSelection && activeTab === 'fast' && !isSearching;
+
   const uniqueCategories = useMemo(() => {
     const set = new Set();
     parts.forEach((p) => {
+      if (showFastGrid && !p.is_fast_select) return;
       const cat = String(p.category || '').trim();
       if (cat && cat.toLowerCase() !== 'general') set.add(cat);
     });
     return ['ALL', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [parts]);
+  }, [parts, showFastGrid]);
 
   const filteredParts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return parts.filter((item) => {
+      if (showFastGrid && !item.is_fast_select) return false;
       if (
         selectedCategory !== 'ALL' &&
         String(item.category || '').trim().toLowerCase() !==
@@ -1679,7 +1692,7 @@ export default function PosBilling() {
         (item.category || '').toLowerCase().includes(q)
       );
     });
-  }, [parts, search, selectedCategory]);
+  }, [parts, search, selectedCategory, showFastGrid]);
 
   const pendingOrdersCount = customerOrders.filter(
     (o) => (o.status || 'pending') === 'pending'
@@ -1989,32 +2002,72 @@ export default function PosBilling() {
                 ? ` (${customerType === 'mechanic' ? 'Mechanic রেট' : 'Retail রেট'})`
                 : ''}
             </h2>
-            {shopFeatures.enableMechanicRate && (
-              <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setCustomerType('retail')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    customerType === 'retail'
-                      ? 'bg-white text-blue-700 shadow-sm'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Retail
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCustomerType('mechanic')}
-                  className={`rounded-md px-3 py-1.5 ${
-                    customerType === 'mechanic'
-                      ? 'bg-white text-blue-700 shadow-sm'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Mechanic
-                </button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {shopFeatures.fastSelection && (
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPosViewTab('fast');
+                      setSelectedCategory('ALL');
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                      activeTab === 'fast'
+                        ? 'bg-amber-500 text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-white/70'
+                    }`}
+                  >
+                    <Star
+                      className={`h-3 w-3 ${
+                        activeTab === 'fast' ? 'fill-white' : 'fill-amber-400 text-amber-500'
+                      }`}
+                    />
+                    Fast ({fastPartsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPosViewTab('all');
+                      setSelectedCategory('ALL');
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      activeTab === 'all'
+                        ? 'bg-white text-blue-700 shadow-sm'
+                        : 'text-slate-700 hover:bg-white/70'
+                    }`}
+                  >
+                    সব আইটেম ({parts.length})
+                  </button>
+                </div>
+              )}
+
+              {shopFeatures.enableMechanicRate && (
+                <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerType('retail')}
+                    className={`rounded-md px-3 py-1.5 ${
+                      customerType === 'retail'
+                        ? 'bg-white text-blue-700 shadow-sm'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Retail
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerType('mechanic')}
+                    className={`rounded-md px-3 py-1.5 ${
+                      customerType === 'mechanic'
+                        ? 'bg-white text-blue-700 shadow-sm'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Mechanic
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -2100,6 +2153,14 @@ export default function PosBilling() {
           )}
 
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+            {shopFeatures.fastSelection && fastPartsCount === 0 && !isSearching && (
+              <div className="mb-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-semibold text-amber-950">
+                ★ Fast Select-এ এখনো কোনো আইটেম দেওয়া হয়নি—<strong>Stock</strong> পেজে
+                গিয়ে পছন্দের আইটেমের পাশের স্টারে ক্লিক করুন, তখন সেগুলো বড় বাটনে আলাদা
+                দেখাবে।
+              </div>
+            )}
+
             {loadingParts ? (
               <p className="py-8 text-center text-sm text-slate-500">
                 লোড হচ্ছে...
@@ -2108,7 +2169,7 @@ export default function PosBilling() {
               <p className="py-8 text-center text-sm text-slate-500">
                 {labels.emptyList}
               </p>
-            ) : shopFeatures.fastSelection ? (
+            ) : showFastGrid ? (
               <div className="grid max-h-[520px] grid-cols-2 gap-2.5 overflow-y-auto">
                 {filteredParts.map((part) => {
                   const rate = getUnitPrice(part, customerType);
@@ -2123,7 +2184,7 @@ export default function PosBilling() {
                   return (
                     <div
                       key={part.id}
-                      className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 transition hover:border-blue-400"
+                      className="flex flex-col justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/30 p-3 transition hover:border-blue-400"
                     >
                       <button
                         type="button"
@@ -2141,7 +2202,7 @@ export default function PosBilling() {
                             </span>
                           )}
                         </div>
-                        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-slate-200/70 pt-2">
+                        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-amber-200/60 pt-2">
                           <span className="text-[11px] font-semibold text-slate-500">
                             স্টক: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}
                           </span>
@@ -2171,7 +2232,7 @@ export default function PosBilling() {
                 })}
               </div>
             ) : (
-              <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
+              <div className="max-h-[480px] divide-y divide-slate-100 overflow-y-auto">
                 {filteredParts.map((part) => {
                   const rate = getUnitPrice(part, customerType);
                   const stock = Number(part.current_stock ?? part.stock_qty ?? 0);
@@ -2192,6 +2253,12 @@ export default function PosBilling() {
                           <span className="truncate text-sm font-semibold text-slate-900">
                             {part.part_name || part.name}
                           </span>
+                          {part.is_fast_select && shopFeatures.fastSelection && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-900">
+                              <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-600" />
+                              Fast
+                            </span>
+                          )}
                           {isWeightItem && (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                               ওজন (kg)
@@ -2246,17 +2313,17 @@ export default function PosBilling() {
           onSubmit={handleCheckout}
           className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5"
         >
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <ShoppingCart className="h-5 w-5 text-blue-600" />
-              <h2 className="text-base font-bold text-slate-900">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <ShoppingCart className="h-4 w-4 shrink-0 text-blue-600" />
+              <h2 className="truncate whitespace-nowrap text-sm font-bold text-slate-900 sm:text-base">
                 কার্ট ও বিলিং ({cart.length})
               </h2>
             </div>
             <button
               type="button"
               onClick={handlePickFromContacts}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Contact className="h-3.5 w-3.5" />
               কন্টাক্ট
@@ -2487,7 +2554,7 @@ export default function PosBilling() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   পেমেন্ট মাধ্যম
@@ -2500,7 +2567,7 @@ export default function PosBilling() {
                     if (nextMethod === 'due') setSellOnDue(true);
                     else setSellOnDue(false);
                   }}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:border-blue-600 focus:outline-none"
                 >
                   <option value="cash">Cash</option>
                   <option value="upi">UPI</option>
@@ -2510,16 +2577,16 @@ export default function PosBilling() {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  জমা দেওয়া টাকা (₹) — খালি রাখলে ₹{totalAmount}
+                  জমা টাকা (₹)
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
-                  placeholder={`${totalAmount}`}
+                  placeholder={`খালি = ₹${totalAmount}`}
                   value={paidInput}
                   onChange={(e) => setPaidInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:border-blue-600 focus:outline-none"
                 />
               </div>
             </div>
