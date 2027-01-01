@@ -5,7 +5,6 @@ import { isStrictlyOwner } from '../utils/ownerDeleteGuard';
 import { toTitleCase } from '../utils/textFormat';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
 import { BarcodePdfModal } from '../components/BarcodePdfModal';
-import { AppShell } from '../components/layout/AppShell';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
   ArrowUpDown,
@@ -145,8 +144,10 @@ function getVerticalLabels(businessType) {
         pageTitle: 'Inventory & Stock',
         heading: 'মুদিখানা পণ্য, স্টক ও অর্ডার',
         addHeading: 'নতুন পণ্য যুক্ত করুন',
-        namePlaceholder: 'পণ্যের নাম (যেমন: চাল, ডাল, তেল) *',
+        namePlaceholder: 'পণ্যের নাম (যেমন: আলু, পেঁয়াজ, চাল, ডাল, মুড়ি) *',
         codePlaceholder: 'কোড / বারকোড (ঐচ্ছিক)',
+        codeSkuPlaceholder: 'কোড / SKU (ঐচ্ছিক)',
+        categoryPlaceholder: 'ক্যাটাগরি (চাল, ডাল, তেল, সবজি)',
         brandPlaceholder: 'কোম্পানি / ব্র্যান্ড',
         searchPlaceholder: 'নাম, কোড, ব্র্যান্ড বা ক্যাটাগরি দিয়ে খুঁজুন...',
         retailLabel: 'বিক্রয় দর',
@@ -160,14 +161,16 @@ function getVerticalLabels(businessType) {
     case 'stationery':
       return {
         pageTitle: 'Stationery Inventory',
-        heading: 'স্টেশনারি পণ্য, স্টক ও অর্ডার',
+        heading: 'স্টেশনারি ও বই-খাতা স্টক ও অর্ডার',
         addHeading: 'নতুন আইটেম যুক্ত করুন',
-        namePlaceholder: 'আইটেমের নাম (যেমন: খাতা, কলম, ফাইল) *',
+        namePlaceholder: 'আইটেমের নাম (যেমন: খাতা, কলম, ফাইল, খেলনা) *',
         codePlaceholder: 'কোড / বারকোড (ঐচ্ছিক)',
+        codeSkuPlaceholder: 'কোড / SKU (ঐচ্ছিক)',
+        categoryPlaceholder: 'ক্যাটাগরি (খাতা, কলম, বই, খেলনা)',
         brandPlaceholder: 'কোম্পানি / ব্র্যান্ড',
         searchPlaceholder: 'নাম, কোড, ব্র্যান্ড বা ক্যাটাগরি দিয়ে খুঁজুন...',
-        retailLabel: 'Retail দর',
-        minRetailLabel: 'সর্বনিম্ন Retail দর',
+        retailLabel: 'বিক্রয় দর',
+        minRetailLabel: 'সর্বনিম্ন দর',
         emptyText: 'কোনো আইটেম পাওয়া যায়নি।',
         demandTitle: 'কাস্টমারের চাহিদা (নেই এমন আইটেম)',
         demandPlaceholder: 'যে আইটেম কাস্টমার চেয়েছে *',
@@ -181,6 +184,8 @@ function getVerticalLabels(businessType) {
         addHeading: 'নতুন পার্টস যুক্ত করুন',
         namePlaceholder: 'পার্টসের নাম *',
         codePlaceholder: 'বারকোড স্ক্যান করুন বা লিখুন',
+        codeSkuPlaceholder: 'পার্ট নম্বর / SKU',
+        categoryPlaceholder: 'ক্যাটাগরি (যেমন: Brake, Cable)',
         brandPlaceholder: 'ব্র্যান্ড',
         searchPlaceholder: 'নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক দিয়ে খুঁজুন...',
         retailLabel: 'Retail দাম',
@@ -198,18 +203,20 @@ export default function Parts() {
   const auth = useAuth();
   const profile = auth?.profile;
   const shopId = auth?.shopId || profile?.shop_id || auth?.shop?.id || null;
-  const businessType = auth?.businessType || auth?.shop?.business_type || 'bike_parts';
+  const businessType =
+    auth?.businessType || auth?.shop?.business_type || 'bike_parts';
   const shopFeatures = useMemo(() => {
     if (auth?.shopFeatures) return auth.shopFeatures;
     const isBike = businessType === 'bike_parts';
     const isGrocery = businessType === 'grocery';
+    const isStationery = businessType === 'stationery';
     return {
       businessType,
-      fastSelection: isGrocery,
+      fastSelection: isGrocery || isStationery,
       enableWeightBilling: isGrocery,
       enableMechanicRate: isBike,
       enableBikeModel: isBike,
-      enableRackLocation: isBike,
+      enableRackLocation: isBike || isStationery,
     };
   }, [auth?.shopFeatures, businessType]);
 
@@ -273,6 +280,11 @@ export default function Parts() {
   const scanLockRef = useRef(false);
   const addFormRef = useRef(null);
   const scannerContainerId = 'parts-qr-scanner';
+
+  const isWeightForm =
+    shopFeatures.enableWeightBilling && form.unit_type === 'weight';
+  const isWeightEdit =
+    shopFeatures.enableWeightBilling && editForm.unit_type === 'weight';
 
   const stopScanner = useCallback(async () => {
     const activeScanner = scannerRef.current;
@@ -480,7 +492,7 @@ export default function Parts() {
   const calcRetail = Math.round(mrpNum * (1 - retailPctNum / 100));
   const calcMech = Math.round(mrpNum * (1 - mechPctNum / 100));
 
-  const retailGap = calcRetail - calcMech;
+  const retailGap = shopFeatures.enableMechanicRate ? calcRetail - calcMech : 0;
   const retailBase = retailGap > 0 ? retailGap : Math.max(0, calcRetail - calcCost);
   const roundedRetailGapDisc = Math.round((retailBase * retailGapPctNum) / 100);
   const finalRetailDisc = Math.min(roundedRetailGapDisc, retailMaxCapNum);
@@ -507,9 +519,13 @@ export default function Parts() {
     const patch = {
       cost_price: String(calcCost),
       retail_price: String(calcRetail),
-      mechanic_price: String(calcMech),
+      mechanic_price: shopFeatures.enableMechanicRate
+        ? String(calcMech)
+        : String(calcRetail),
       min_retail_price: String(calcMinRetail),
-      min_mechanic_price: String(calcMinMech),
+      min_mechanic_price: shopFeatures.enableMechanicRate
+        ? String(calcMinMech)
+        : String(calcMinRetail),
     };
     if (calcTarget === 'edit') {
       setEditForm((prev) => ({ ...prev, ...patch }));
@@ -1237,1167 +1253,1223 @@ export default function Parts() {
   }, [demandRequests, demandLogs, demandRange, demandSort]);
 
   return (
-    <AppShell title={labels.pageTitle}>
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">{labels.heading}</h2>
-            <p className="text-xs text-slate-500">
-              মোট: {normalizedParts.length} | কম স্টক:{' '}
-              <strong>{lowStockCount}</strong> | অর্ডার দিতে হবে:{' '}
-              <strong>{toOrderList.length}</strong> | পেন্ডিং অর্ডার:{' '}
-              <strong>{pendingOrders.length}</strong>
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowToOrderSection((p) => !p)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
-                showToOrderSection
-                  ? 'border-indigo-600 bg-indigo-600 text-white'
-                  : 'border-indigo-200 bg-indigo-50 text-indigo-800'
-              }`}
-            >
-              <ClipboardList className="h-4 w-4" /> অর্ডার দিতে হবে ({toOrderList.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPendingSection((p) => !p)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
-                showPendingSection
-                  ? 'border-amber-600 bg-amber-600 text-white'
-                  : 'border-amber-200 bg-amber-50 text-amber-900'
-              }`}
-            >
-              <PackageCheck className="h-4 w-4" /> অর্ডার দেওয়া মাল ({pendingOrders.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowDemandSection((p) => !p)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
-                showDemandSection
-                  ? 'border-purple-700 bg-purple-700 text-white'
-                  : 'border-purple-200 bg-purple-50 text-purple-800'
-              }`}
-            >
-              <Flame className="h-4 w-4" /> কাস্টমার ডিমান্ড ({demandRequests.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowBarcodeModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
-            >
-              <FileDown className="h-4 w-4" /> ছোট স্টিকার PDF
-            </button>
-          </div>
-        </div>
-
-        {message && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-            {message}
-          </div>
-        )}
-        {error && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
-            {error}
-          </div>
-        )}
-
-        {showToOrderSection && (
-          <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
-                <ClipboardList className="h-4 w-4 text-indigo-700" />
-                <span>অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowToOrderSection(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {toOrderList.length === 0 ? (
-              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
-                লিস্টে কোনো আইটেম নেই।
-              </p>
-            ) : (
-              toOrderList.map((item) => {
-                const liveStock = liveStockByPartId[item.partId] ?? 0;
-                const unitCost = Number(
-                  liveCostByPartId[item.partId] ?? item.unitCost ?? 0
-                );
-                const unitSuffix = item.unitType === 'weight' ? 'kg' : 'pcs';
-                return (
-                  <div
-                    key={item.orderId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">{item.name}</p>
-                      <p className="text-xs text-slate-600">
-                        {shopFeatures.enableBikeModel ? `মডেল: ${item.bikeModel} • ` : ''}
-                        <strong
-                          className={
-                            liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
-                          }
-                        >
-                          লাইভ স্টক: {liveStock} {unitSuffix}
-                        </strong>
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        min="0.001"
-                        step={item.unitType === 'weight' ? '0.001' : '1'}
-                        placeholder={item.unitType === 'weight' ? 'kg?' : 'কত পিস?'}
-                        value={toOrderQtyMap[item.orderId] ?? ''}
-                        onChange={(e) =>
-                          setToOrderQtyMap((prev) => ({
-                            ...prev,
-                            [item.orderId]: e.target.value,
-                          }))
-                        }
-                        className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
-                      />
-                      <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">
-                        মোট: ₹
-                        {Math.round(
-                          unitCost * Number(toOrderQtyMap[item.orderId] || 0)
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleMoveWishlistToOrder(item)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white"
-                      >
-                        <ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFromToOrderList(item)}
-                        className="rounded-lg border border-slate-300 p-1.5 text-slate-500"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-
-        {showPendingSection && (
-          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-950">
-                <PackageCheck className="h-4 w-4 text-amber-700" />
-                <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
-                <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">
-                  সব মিলিয়ে বাকি দাম: ₹{Math.round(grandTotalRemainingCost)}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPendingSection(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {pendingOrders.length === 0 ? (
-              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
-                কোনো পেন্ডিং অর্ডার নেই।
-              </p>
-            ) : (
-              pendingOrders.map((orderItem) => {
-                const unitCost = Number(
-                  liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0
-                );
-                const remainingCost = Math.round(
-                  unitCost * Number(orderItem.remainingQty || 0)
-                );
-                const arrivingNowQty = Math.max(
-                  0,
-                  Number(receiveQtyMap[orderItem.orderId] ?? 0)
-                );
-                const arrivingNowCost = Math.round(unitCost * arrivingNowQty);
-                const afterArrivalRemainingCost = Math.max(
-                  0,
-                  remainingCost - arrivingNowCost
-                );
-                const unitSuffix = orderItem.unitType === 'weight' ? 'kg' : 'pcs';
-                return (
-                  <div
-                    key={orderItem.orderId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">
-                        {orderItem.name}
-                      </p>
-                      <p className="text-xs text-slate-600">
-                        মোট অর্ডার:{' '}
-                        <strong>
-                          {orderItem.orderedQty} {unitSuffix}
-                        </strong>{' '}
-                        • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> •{' '}
-                        <span className="font-bold text-amber-800">
-                          বাকি: {orderItem.remainingQty}
-                        </span>{' '}
-                        • বাকি দাম: ₹{remainingCost} (এখন আসছে: {arrivingNowQty} = ₹
-                        {arrivingNowCost} | এরপর বাকি থাকবে: ₹
-                        {afterArrivalRemainingCost})
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <input
-                        type="number"
-                        min="0.001"
-                        step={orderItem.unitType === 'weight' ? '0.001' : '1'}
-                        value={
-                          receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty
-                        }
-                        onChange={(e) =>
-                          setReceiveQtyMap((prev) => ({
-                            ...prev,
-                            [orderItem.orderId]: e.target.value,
-                          }))
-                        }
-                        className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleConfirmReceived(orderItem)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> মাল এসেছে
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCancelOrderRow(orderItem)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"
-                      >
-                        <XCircle className="h-3.5 w-3.5" /> Cancel
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-
-        {showDemandSection && (
-          <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-purple-950">
-                <Flame className="h-4 w-4 text-purple-700" />
-                <span>{labels.demandTitle}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDemandSection(false)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form
-              onSubmit={handleAddDemandRequest}
-              className="grid grid-cols-1 gap-2 sm:grid-cols-4"
-            >
-              <input
-                type="text"
-                placeholder={labels.demandPlaceholder}
-                value={demandName}
-                onChange={(e) => setDemandName(e.target.value)}
-                onBlur={(e) => setDemandName(toTitleCase(e.target.value))}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-              />
-              <input
-                type="text"
-                placeholder={labels.demandModelPlaceholder}
-                value={demandModel}
-                onChange={(e) => setDemandModel(e.target.value)}
-                onBlur={(e) => setDemandModel(toTitleCase(e.target.value))}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-              />
-              <input
-                type="text"
-                placeholder="নোট (ঐচ্ছিক)"
-                value={demandNote}
-                onChange={(e) => setDemandNote(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-purple-700 py-2 text-xs font-bold text-white"
-              >
-                + ডিমান্ড সেভ করো
-              </button>
-            </form>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap gap-1">
-                {[
-                  { id: '7d', label: '৭ দিন' },
-                  { id: '1m', label: '১ মাস' },
-                  { id: '1y', label: '১ বছর' },
-                  { id: 'all', label: 'All Time' },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setDemandRange(tab.id)}
-                    className={`rounded-lg px-2.5 py-1 font-bold ${
-                      demandRange === tab.id
-                        ? 'bg-purple-700 text-white'
-                        : 'border border-slate-300 bg-white text-slate-700'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <select
-                value={demandSort}
-                onChange={(e) => setDemandSort(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700"
-              >
-                <option value="most">সবচেয়ে বেশি চাহিদা আগে</option>
-                <option value="newest">তারিখ অনুযায়ী নতুন আগে</option>
-              </select>
-            </div>
-            {filteredDemands.length === 0 ? (
-              <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
-                কোনো চাহিদা রেকর্ড নেই।
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {filteredDemands.map((req) => (
-                  <div
-                    key={req.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-200 bg-white p-2.5 text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-slate-900">
-                        {req.part_name}{' '}
-                        <span className="ml-1 rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-extrabold text-purple-800">
-                          {req.displayCount} বার
-                        </span>
-                      </p>
-                      <p className="text-slate-500">
-                        {shopFeatures.enableBikeModel
-                          ? `মডেল: ${req.bike_model || 'Universal'}`
-                          : req.bike_model || 'General'}
-                        {req.notes ? ` • ${req.notes}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleIncrementDemand(req)}
-                        className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white"
-                      >
-                        <Plus className="h-3.5 w-3.5" /> ১ জন
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleMoveDemandToInventoryForm(req)}
-                        className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-bold text-blue-700"
-                      >
-                        {labels.demandMoveBtn}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteDemand(req)}
-                        className="rounded-lg border border-rose-200 p-1.5 text-rose-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <form
-          ref={addFormRef}
-          onSubmit={handleAddPart}
-          className="space-y-3 rounded-xl border border-slate-200 bg-white p-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <PackagePlus className="h-4 w-4 text-blue-600" />
-              <span>{labels.addHeading}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setCalcTarget('add');
-                setCalcOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
-            >
-              <Calculator className="h-4 w-4" /> MRP ক্যালকুলেটর
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <input
-              type="text"
-              placeholder={labels.namePlaceholder}
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              onBlur={(e) =>
-                setForm((prev) => ({ ...prev, name: toTitleCase(e.target.value) }))
-              }
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                placeholder={labels.codePlaceholder}
-                value={form.barcode}
-                onChange={(e) => setForm({ ...form, barcode: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-              <button
-                type="button"
-                disabled={startingCamera}
-                onClick={scanning ? stopScanner : startScanner}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-xs font-semibold text-slate-700"
-              >
-                {scanning ? (
-                  <>
-                    <X className="h-4 w-4" /> বন্ধ
-                  </>
-                ) : (
-                  <>
-                    <Camera className="h-4 w-4 text-blue-600" />{' '}
-                    {startingCamera ? 'খুলছে...' : 'স্ক্যান'}
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {scanning && (
-            <div className="overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
-              {startingCamera && (
-                <p className="py-2 text-center text-xs text-slate-300">
-                  বারকোড ক্যামেরা চালু হচ্ছে...
-                </p>
-              )}
-              <div id={scannerContainerId} className="min-h-[200px] w-full" />
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <input
-              type="text"
-              placeholder="পার্ট নম্বর / SKU"
-              value={form.part_number}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  part_number: e.target.value,
-                  sku: e.target.value,
-                })
-              }
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            {shopFeatures.enableBikeModel && (
-              <input
-                type="text"
-                placeholder="বাইক মডেল"
-                value={form.bike_model}
-                onChange={(e) => setForm({ ...form, bike_model: e.target.value })}
-                onBlur={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    bike_model: toTitleCase(e.target.value),
-                  }))
-                }
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-              />
-            )}
-            <input
-              type="text"
-              placeholder={labels.brandPlaceholder}
-              value={form.brand}
-              onChange={(e) => setForm({ ...form, brand: e.target.value })}
-              onBlur={(e) =>
-                setForm((prev) => ({ ...prev, brand: toTitleCase(e.target.value) }))
-              }
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            {shopFeatures.enableRackLocation && (
-              <input
-                type="text"
-                placeholder="র‍্যাক লোকেশন"
-                value={form.rack_location}
-                onChange={(e) =>
-                  setForm({ ...form, rack_location: e.target.value })
-                }
-                onBlur={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    rack_location: toTitleCase(e.target.value),
-                  }))
-                }
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-              />
-            )}
-            {shopFeatures.enableWeightBilling && (
-              <select
-                value={form.unit_type}
-                onChange={(e) => setForm({ ...form, unit_type: e.target.value })}
-                className="rounded-lg border border-amber-300 bg-amber-50/60 px-2.5 py-2 text-sm font-semibold text-amber-950"
-              >
-                <option value="piece">হিসাব: পিস (pcs)</option>
-                <option value="weight">হিসাব: ওজন (kg)</option>
-              </select>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <select
-              value={form.restock_status}
-              onChange={(e) =>
-                setForm({ ...form, restock_status: e.target.value })
-              }
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
-            >
-              <option value="in_stock">In Stock</option>
-              <option value="low_stock">Low Stock</option>
-              <option value="out_of_stock">Out of Stock</option>
-              <option value="ordered">Ordered</option>
-            </select>
-            <input
-              type="number"
-              step="0.01"
-              placeholder="কেনা দাম"
-              value={form.cost_price}
-              onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            <input
-              type="number"
-              step="0.01"
-              placeholder={labels.retailLabel}
-              value={form.retail_price}
-              onChange={(e) => setForm({ ...form, retail_price: e.target.value })}
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            {shopFeatures.enableMechanicRate && (
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Mechanic দাম"
-                value={form.mechanic_price}
-                onChange={(e) =>
-                  setForm({ ...form, mechanic_price: e.target.value })
-                }
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-              />
-            )}
-            <input
-              type="number"
-              step="0.01"
-              placeholder={labels.minRetailLabel}
-              value={form.min_retail_price}
-              onChange={(e) =>
-                setForm({ ...form, min_retail_price: e.target.value })
-              }
-              className="rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 py-2 text-sm"
-            />
-            {shopFeatures.enableMechanicRate && (
-              <input
-                type="number"
-                step="0.01"
-                placeholder="সর্বনিম্ন Mechanic দাম"
-                value={form.min_mechanic_price}
-                onChange={(e) =>
-                  setForm({ ...form, min_mechanic_price: e.target.value })
-                }
-                className="rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-2 text-sm"
-              />
-            )}
-            <input
-              type="number"
-              step={
-                shopFeatures.enableWeightBilling && form.unit_type === 'weight'
-                  ? '0.001'
-                  : '1'
-              }
-              placeholder={
-                shopFeatures.enableWeightBilling && form.unit_type === 'weight'
-                  ? 'স্টক (kg)'
-                  : 'স্টক সংখ্যা'
-              }
-              value={form.stock_qty}
-              onChange={(e) => setForm({ ...form, stock_qty: e.target.value })}
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            <input
-              type="number"
-              step="0.01"
-              placeholder="কম স্টক সীমা (min)"
-              value={form.min_stock}
-              onChange={(e) => setForm({ ...form, min_stock: e.target.value })}
-              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving || !shopId}
-            className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {saving ? 'সেভ হচ্ছে...' : 'সেভ করো'}
-          </button>
-        </form>
-
-        <div className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                placeholder={labels.searchPlaceholder}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setOnlyLowStock((p) => !p)}
-              className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-                onlyLowStock
-                  ? 'border-amber-600 bg-amber-600 text-white'
-                  : 'border-slate-300 bg-white text-slate-700'
-              }`}
-            >
-              শুধু কম স্টক ({lowStockCount})
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
-              <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className="bg-transparent font-semibold text-slate-700 focus:outline-none"
-              >
-                <option value="recent">সাজান: নতুন আগে</option>
-                <option value="alpha">A → Z</option>
-                {shopFeatures.enableBikeModel && (
-                  <option value="model">বাইক মডেল অনুযায়ী</option>
-                )}
-                <option value="category">ক্যাটাগরি পরপর</option>
-                <option value="low_first">কম স্টক আগে</option>
-              </select>
-            </div>
-            {shopFeatures.enableBikeModel && (
-              <select
-                value={selectedModelFilter}
-                onChange={(e) => setSelectedModelFilter(e.target.value)}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
-              >
-                <option value="ALL">সব বাইক মডেল</option>
-                {uniqueBikeModels
-                  .filter((m) => m !== 'ALL')
-                  .map((m) => (
-                    <option key={m} value={m}>
-                      মডেল: {m}
-                    </option>
-                  ))}
-              </select>
-            )}
-          </div>
-        </div>
-
-        {loading ? (
-          <p className="py-6 text-center text-sm text-slate-500">লোড হচ্ছে...</p>
-        ) : filteredParts.length === 0 ? (
-          <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-            {labels.emptyText}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">{labels.heading}</h2>
+          <p className="text-xs text-slate-500">
+            মোট: {normalizedParts.length} | কম স্টক:{' '}
+            <strong>{lowStockCount}</strong> | অর্ডার দিতে হবে:{' '}
+            <strong>{toOrderList.length}</strong> | পেন্ডিং অর্ডার:{' '}
+            <strong>{pendingOrders.length}</strong>
           </p>
-        ) : (
-          <div className="space-y-2.5">
-            {filteredParts.map((part) => {
-              const isLow = part.displayStock <= part.displayMin;
-              const isEditing = editingId === part.id;
-              const inWishlist = toOrderList.some((x) => x.partId === part.id);
-              const isWeight = part.unitType === 'weight';
-              const stepDelta = isWeight ? 0.5 : 1;
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowToOrderSection((p) => !p)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+              showToOrderSection
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+            }`}
+          >
+            <ClipboardList className="h-4 w-4" /> অর্ডার দিতে হবে ({toOrderList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPendingSection((p) => !p)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+              showPendingSection
+                ? 'border-amber-600 bg-amber-600 text-white'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <PackageCheck className="h-4 w-4" /> অর্ডার দেওয়া মাল ({pendingOrders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDemandSection((p) => !p)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+              showDemandSection
+                ? 'border-purple-700 bg-purple-700 text-white'
+                : 'border-purple-200 bg-purple-50 text-purple-800'
+            }`}
+          >
+            <Flame className="h-4 w-4" /> কাস্টমার ডিমান্ড ({demandRequests.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBarcodeModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
+          >
+            <FileDown className="h-4 w-4" /> ছোট স্টিকার PDF
+          </button>
+        </div>
+      </div>
 
+      {message && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+          {message}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {showToOrderSection && (
+        <div className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/70 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
+              <ClipboardList className="h-4 w-4 text-indigo-700" />
+              <span>অর্ডার দিতে হবে লিস্ট — লাইভ স্টক ({toOrderList.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowToOrderSection(false)}
+              className="rounded-lg p-1 text-slate-500 hover:bg-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          {toOrderList.length === 0 ? (
+            <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+              লিস্টে কোনো আইটেম নেই।
+            </p>
+          ) : (
+            toOrderList.map((item) => {
+              const liveStock = liveStockByPartId[item.partId] ?? 0;
+              const unitCost = Number(
+                liveCostByPartId[item.partId] ?? item.unitCost ?? 0
+              );
+              const unitSuffix = item.unitType === 'weight' ? 'kg' : 'pcs';
               return (
                 <div
-                  key={part.id}
-                  className="space-y-2 rounded-xl border border-slate-200 bg-white p-3"
+                  key={item.orderId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {part.displayName}
-                        </p>
-                        {isWeight && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                            kg
-                          </span>
-                        )}
-                        {isLow && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                            Low Stock
-                          </span>
-                        )}
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                          {part.displayStatus}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        কোড: {part.displayCode}
-                        {shopFeatures.enableBikeModel
-                          ? ` | মডেল: ${part.displayModel}`
-                          : ''}
-                        {` | ব্র্যান্ড: ${part.displayBrand}`}
-                        {shopFeatures.enableRackLocation
-                          ? ` | র‍্যাক: ${part.displayRack}`
-                          : ''}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        কেনা: ₹{part.displayCost} | {labels.retailLabel}: ₹
-                        {part.displayRetail} (Min ₹{part.displayMinRetail})
-                        {shopFeatures.enableMechanicRate
-                          ? ` | Mechanic: ₹${part.displayMechanic} (Min ₹${part.displayMinMechanic})`
-                          : ''}{' '}
-                        | min: {part.displayMin}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {isStrictOwnerRole && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              isEditing ? setEditingId(null) : startEditingPart(part)
-                            }
-                            className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAdjustStock(part, -stepDelta)}
-                            className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                      <span className="min-w-[2.5rem] text-center text-sm font-bold">
-                        {part.displayStock}
-                        {isWeight ? 'kg' : ''}
-                      </span>
-                      {isStrictOwnerRole && (
-                        <button
-                          type="button"
-                          onClick={() => handleAdjustStock(part, stepDelta)}
-                          className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      {canDeleteAsOwner && (
-                        <button
-                          type="button"
-                          onClick={() => handleRequestDeletePart(part)}
-                          className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">{item.name}</p>
+                    <p className="text-xs text-slate-600">
+                      {shopFeatures.enableBikeModel ? `মডেল: ${item.bikeModel} • ` : ''}
+                      <strong
+                        className={
+                          liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
+                        }
+                      >
+                        লাইভ স্টক: {liveStock} {unitSuffix}
+                      </strong>
+                    </p>
                   </div>
-
-                  {isStrictOwnerRole && isEditing && (
-                    <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <input
-                          type="text"
-                          placeholder="নাম"
-                          value={editForm.name}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, name: e.target.value })
-                          }
-                          onBlur={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              name: toTitleCase(e.target.value),
-                            }))
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                        {shopFeatures.enableBikeModel && (
-                          <input
-                            type="text"
-                            placeholder="বাইক মডেল"
-                            value={editForm.bike_model}
-                            onChange={(e) =>
-                              setEditForm({
-                                ...editForm,
-                                bike_model: e.target.value,
-                              })
-                            }
-                            onBlur={(e) =>
-                              setEditForm((prev) => ({
-                                ...prev,
-                                bike_model: toTitleCase(e.target.value),
-                              }))
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                          />
-                        )}
-                        <input
-                          type="text"
-                          placeholder="ব্র্যান্ড"
-                          value={editForm.brand}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, brand: e.target.value })
-                          }
-                          onBlur={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              brand: toTitleCase(e.target.value),
-                            }))
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                        {shopFeatures.enableRackLocation && (
-                          <input
-                            type="text"
-                            placeholder="র‍্যাক লোকেশন"
-                            value={editForm.rack_location}
-                            onChange={(e) =>
-                              setEditForm({
-                                ...editForm,
-                                rack_location: e.target.value,
-                              })
-                            }
-                            onBlur={(e) =>
-                              setEditForm((prev) => ({
-                                ...prev,
-                                rack_location: toTitleCase(e.target.value),
-                              }))
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                          />
-                        )}
-                        {shopFeatures.enableWeightBilling && (
-                          <select
-                            value={editForm.unit_type}
-                            onChange={(e) =>
-                              setEditForm({
-                                ...editForm,
-                                unit_type: e.target.value,
-                              })
-                            }
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-950"
-                          >
-                            <option value="piece">পিস (pcs)</option>
-                            <option value="weight">ওজন (kg)</option>
-                          </select>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <select
-                          value={editForm.restock_status}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              restock_status: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                        >
-                          <option value="in_stock">In Stock</option>
-                          <option value="low_stock">Low Stock</option>
-                          <option value="out_of_stock">Out of Stock</option>
-                          <option value="ordered">Ordered</option>
-                        </select>
-                        <input
-                          type="number"
-                          step="0.01"
-                          placeholder="কেনা"
-                          value={editForm.cost_price}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              cost_price: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                        />
-                        <input
-                          type="number"
-                          step="0.01"
-                          placeholder={labels.retailLabel}
-                          value={editForm.retail_price}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              retail_price: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                        />
-                        {shopFeatures.enableMechanicRate && (
-                          <input
-                            type="number"
-                            step="0.01"
-                            placeholder="Mechanic"
-                            value={editForm.mechanic_price}
-                            onChange={(e) =>
-                              setEditForm({
-                                ...editForm,
-                                mechanic_price: e.target.value,
-                              })
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                          />
-                        )}
-                        <input
-                          type="number"
-                          step="0.01"
-                          placeholder="Min Retail"
-                          value={editForm.min_retail_price}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              min_retail_price: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-blue-300 bg-white px-2 py-1.5 text-xs"
-                        />
-                        {shopFeatures.enableMechanicRate && (
-                          <input
-                            type="number"
-                            step="0.01"
-                            placeholder="Min Mechanic"
-                            value={editForm.min_mechanic_price}
-                            onChange={(e) =>
-                              setEditForm({
-                                ...editForm,
-                                min_mechanic_price: e.target.value,
-                              })
-                            }
-                            className="rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-xs"
-                          />
-                        )}
-                        <input
-                          type="number"
-                          step={
-                            shopFeatures.enableWeightBilling &&
-                            editForm.unit_type === 'weight'
-                              ? '0.001'
-                              : '1'
-                          }
-                          placeholder="স্টক"
-                          value={editForm.stock_qty}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              stock_qty: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                        />
-                        <input
-                          type="number"
-                          step="0.01"
-                          placeholder="Min"
-                          value={editForm.min_stock}
-                          onChange={(e) =>
-                            setEditForm({
-                              ...editForm,
-                              min_stock: e.target.value,
-                            })
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                        />
-                      </div>
-                      <div className="flex flex-wrap justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCalcTarget('edit');
-                            setCalcOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700"
-                        >
-                          <Calculator className="h-3.5 w-3.5" /> ক্যালকুলেটর
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
-                        >
-                          বাতিল
-                        </button>
-                        <button
-                          type="button"
-                          disabled={updatingId === part.id}
-                          onClick={() => handleSaveEditPart(part)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"
-                        >
-                          <Save className="h-3.5 w-3.5" />{' '}
-                          {updatingId === part.id ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করো'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="0.001"
+                      step={item.unitType === 'weight' ? '0.001' : '1'}
+                      placeholder={item.unitType === 'weight' ? 'kg?' : 'কত পিস?'}
+                      value={toOrderQtyMap[item.orderId] ?? ''}
+                      onChange={(e) =>
+                        setToOrderQtyMap((prev) => ({
+                          ...prev,
+                          [item.orderId]: e.target.value,
+                        }))
+                      }
+                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                    />
+                    <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">
+                      মোট: ₹
+                      {Math.round(
+                        unitCost * Number(toOrderQtyMap[item.orderId] || 0)
+                      )}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => handleAddToOrderList(part)}
-                      disabled={inWishlist}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                        inWishlist
-                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                          : 'border-slate-300 bg-slate-50 text-slate-700'
-                      }`}
+                      onClick={() => handleMoveWishlistToOrder(item)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white"
                     >
-                      <BookmarkPlus className="h-3.5 w-3.5" />{' '}
-                      {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
+                      <ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও
                     </button>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="0.001"
-                        step={isWeight ? '0.001' : '1'}
-                        placeholder={isWeight ? 'kg' : 'অর্ডার পিস'}
-                        value={orderQtyMap[part.id] ?? ''}
-                        onChange={(e) =>
-                          setOrderQtyMap((prev) => ({
-                            ...prev,
-                            [part.id]: e.target.value,
-                          }))
-                        }
-                        className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
-                      />
-                      <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">
-                        খরচ: ₹
-                        {Math.round(
-                          part.displayCost * Number(orderQtyMap[part.id] || 0)
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handlePlaceOrder(part)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"
-                      >
-                        <ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFromToOrderList(item)}
+                      className="rounded-lg border border-slate-300 p-1.5 text-slate-500"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               );
-            })}
+            })
+          )}
+        </div>
+      )}
+
+      {showPendingSection && (
+        <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-950">
+              <PackageCheck className="h-4 w-4 text-amber-700" />
+              <span>অর্ডার দেওয়া মাল — এলে কনফার্ম করো ({pendingOrders.length})</span>
+              <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-xs font-extrabold text-amber-950">
+                সব মিলিয়ে বাকি দাম: ₹{Math.round(grandTotalRemainingCost)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPendingSection(false)}
+              className="rounded-lg p-1 text-slate-500 hover:bg-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          {pendingOrders.length === 0 ? (
+            <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+              কোনো পেন্ডিং অর্ডার নেই।
+            </p>
+          ) : (
+            pendingOrders.map((orderItem) => {
+              const unitCost = Number(
+                liveCostByPartId[orderItem.partId] ?? orderItem.unitCost ?? 0
+              );
+              const remainingCost = Math.round(
+                unitCost * Number(orderItem.remainingQty || 0)
+              );
+              const arrivingNowQty = Math.max(
+                0,
+                Number(receiveQtyMap[orderItem.orderId] ?? 0)
+              );
+              const arrivingNowCost = Math.round(unitCost * arrivingNowQty);
+              const afterArrivalRemainingCost = Math.max(
+                0,
+                remainingCost - arrivingNowCost
+              );
+              const unitSuffix = orderItem.unitType === 'weight' ? 'kg' : 'pcs';
+              return (
+                <div
+                  key={orderItem.orderId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5"
+                >
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {orderItem.name}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      মোট অর্ডার:{' '}
+                      <strong>
+                        {orderItem.orderedQty} {unitSuffix}
+                      </strong>{' '}
+                      • আগে এসেছে: <strong>{orderItem.receivedQty}</strong> •{' '}
+                      <span className="font-bold text-amber-800">
+                        বাকি: {orderItem.remainingQty}
+                      </span>{' '}
+                      • বাকি দাম: ₹{remainingCost} (এখন আসছে: {arrivingNowQty} = ₹
+                      {arrivingNowCost} | এরপর বাকি থাকবে: ₹
+                      {afterArrivalRemainingCost})
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="0.001"
+                      step={orderItem.unitType === 'weight' ? '0.001' : '1'}
+                      value={
+                        receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty
+                      }
+                      onChange={(e) =>
+                        setReceiveQtyMap((prev) => ({
+                          ...prev,
+                          [orderItem.orderId]: e.target.value,
+                        }))
+                      }
+                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-sm font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmReceived(orderItem)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> মাল এসেছে
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelOrderRow(orderItem)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700"
+                    >
+                      <XCircle className="h-3.5 w-3.5" /> Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {showDemandSection && (
+        <div className="space-y-3 rounded-xl border border-purple-200 bg-purple-50/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-purple-950">
+              <Flame className="h-4 w-4 text-purple-700" />
+              <span>{labels.demandTitle}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDemandSection(false)}
+              className="rounded-lg p-1 text-slate-500 hover:bg-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <form
+            onSubmit={handleAddDemandRequest}
+            className="grid grid-cols-1 gap-2 sm:grid-cols-4"
+          >
+            <input
+              type="text"
+              placeholder={labels.demandPlaceholder}
+              value={demandName}
+              onChange={(e) => setDemandName(e.target.value)}
+              onBlur={(e) => setDemandName(toTitleCase(e.target.value))}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder={labels.demandModelPlaceholder}
+              value={demandModel}
+              onChange={(e) => setDemandModel(e.target.value)}
+              onBlur={(e) => setDemandModel(toTitleCase(e.target.value))}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="নোট (ঐচ্ছিক)"
+              value={demandNote}
+              onChange={(e) => setDemandNote(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-purple-700 py-2 text-xs font-bold text-white"
+            >
+              + ডিমান্ড সেভ করো
+            </button>
+          </form>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap gap-1">
+              {[
+                { id: '7d', label: '৭ দিন' },
+                { id: '1m', label: '১ মাস' },
+                { id: '1y', label: '১ বছর' },
+                { id: 'all', label: 'All Time' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setDemandRange(tab.id)}
+                  className={`rounded-lg px-2.5 py-1 font-bold ${
+                    demandRange === tab.id
+                      ? 'bg-purple-700 text-white'
+                      : 'border border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <select
+              value={demandSort}
+              onChange={(e) => setDemandSort(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700"
+            >
+              <option value="most">সবচেয়ে বেশি চাহিদা আগে</option>
+              <option value="newest">তারিখ অনুযায়ী নতুন আগে</option>
+            </select>
+          </div>
+          {filteredDemands.length === 0 ? (
+            <p className="rounded-lg bg-white p-3 text-center text-xs text-slate-500">
+              কোনো চাহিদা রেকর্ড নেই।
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {filteredDemands.map((req) => (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-200 bg-white p-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {req.part_name}{' '}
+                      <span className="ml-1 rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-extrabold text-purple-800">
+                        {req.displayCount} বার
+                      </span>
+                    </p>
+                    <p className="text-slate-500">
+                      {shopFeatures.enableBikeModel
+                        ? `মডেল: ${req.bike_model || 'Universal'}`
+                        : req.bike_model || 'General'}
+                      {req.notes ? ` • ${req.notes}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleIncrementDemand(req)}
+                      className="inline-flex items-center gap-0.5 rounded-lg bg-purple-600 px-2.5 py-1.5 font-bold text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> ১ জন
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveDemandToInventoryForm(req)}
+                      className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-bold text-blue-700"
+                    >
+                      {labels.demandMoveBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteDemand(req)}
+                      className="rounded-lg border border-rose-200 p-1.5 text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <form
+        ref={addFormRef}
+        onSubmit={handleAddPart}
+        className="space-y-3 rounded-xl border border-slate-200 bg-white p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+            <PackagePlus className="h-4 w-4 text-blue-600" />
+            <span>{labels.addHeading}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCalcTarget('add');
+              setCalcOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
+          >
+            <Calculator className="h-4 w-4" /> MRP ক্যালকুলেটর
+          </button>
+        </div>
+
+        {shopFeatures.enableWeightBilling && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2">
+            <span className="text-xs font-bold text-amber-950">
+              জিনিসের ধরন:
+            </span>
+            <button
+              type="button"
+              onClick={() => setForm((prev) => ({ ...prev, unit_type: 'piece' }))}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                form.unit_type !== 'weight'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'border border-amber-300 bg-white text-slate-700'
+              }`}
+            >
+              পিস / প্যাকেট (pcs)
+            </button>
+            <button
+              type="button"
+              onClick={() => setForm((prev) => ({ ...prev, unit_type: 'weight' }))}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                form.unit_type === 'weight'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'border border-amber-300 bg-white text-amber-950'
+              }`}
+            >
+              ওজন (kg / গ্রাম)
+            </button>
           </div>
         )}
 
-        {showBarcodeModal && (
-          <BarcodePdfModal
-            parts={normalizedParts}
-            onClose={() => setShowBarcodeModal(false)}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input
+            type="text"
+            placeholder={labels.namePlaceholder}
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onBlur={(e) =>
+              setForm((prev) => ({ ...prev, name: toTitleCase(e.target.value) }))
+            }
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              placeholder={labels.codePlaceholder}
+              value={form.barcode}
+              onChange={(e) => setForm({ ...form, barcode: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="button"
+              disabled={startingCamera}
+              onClick={scanning ? stopScanner : startScanner}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-xs font-semibold text-slate-700"
+            >
+              {scanning ? (
+                <>
+                  <X className="h-4 w-4" /> বন্ধ
+                </>
+              ) : (
+                <>
+                  <Camera className="h-4 w-4 text-blue-600" />{' '}
+                  {startingCamera ? 'খুলছে...' : 'স্ক্যান'}
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {scanning && (
+          <div className="overflow-hidden rounded-lg border border-blue-200 bg-slate-950 p-2">
+            {startingCamera && (
+              <p className="py-2 text-center text-xs text-slate-300">
+                বারকোড ক্যামেরা চালু হচ্ছে...
+              </p>
+            )}
+            <div id={scannerContainerId} className="min-h-[200px] w-full" />
+          </div>
         )}
 
-        {partToDelete && canDeleteAsOwner && (
-          <OwnerPasswordModal
-            title="Owner পাসওয়ার্ড দিয়ে ডিলিট করুন"
-            description={`"${partToDelete.name || partToDelete.part_name}" আইটেমটি ডিলিট করতে চাইলে তোমার Owner পাসওয়ার্ড লিখো।`}
-            onConfirm={handleConfirmDeletePart}
-            onClose={() => setPartToDelete(null)}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <input
+            type="text"
+            placeholder={labels.categoryPlaceholder}
+            value={form.category}
+            onChange={(e) => setForm({ ...form, category: e.target.value })}
+            onBlur={(e) =>
+              setForm((prev) => ({
+                ...prev,
+                category: toTitleCase(e.target.value) || 'General',
+              }))
+            }
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
           />
-        )}
+          <input
+            type="text"
+            placeholder={labels.codeSkuPlaceholder}
+            value={form.part_number}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                part_number: e.target.value,
+                sku: e.target.value,
+              })
+            }
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          {shopFeatures.enableBikeModel && (
+            <input
+              type="text"
+              placeholder="বাইক মডেল"
+              value={form.bike_model}
+              onChange={(e) => setForm({ ...form, bike_model: e.target.value })}
+              onBlur={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  bike_model: toTitleCase(e.target.value),
+                }))
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+          )}
+          <input
+            type="text"
+            placeholder={labels.brandPlaceholder}
+            value={form.brand}
+            onChange={(e) => setForm({ ...form, brand: e.target.value })}
+            onBlur={(e) =>
+              setForm((prev) => ({ ...prev, brand: toTitleCase(e.target.value) }))
+            }
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          {shopFeatures.enableRackLocation && (
+            <input
+              type="text"
+              placeholder="র‍্যাক লোকেশন"
+              value={form.rack_location}
+              onChange={(e) =>
+                setForm({ ...form, rack_location: e.target.value })
+              }
+              onBlur={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  rack_location: toTitleCase(e.target.value),
+                }))
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+          )}
+        </div>
 
-        {calcOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-            <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
-              <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <Calculator className="h-5 w-5 text-blue-600" />
-                  <h3 className="text-base font-bold text-slate-900">
-                    MRP ডিসকাউন্ট ক্যালকুলেটর
-                  </h3>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <select
+            value={form.restock_status}
+            onChange={(e) =>
+              setForm({ ...form, restock_status: e.target.value })
+            }
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+          >
+            <option value="in_stock">In Stock</option>
+            <option value="low_stock">Low Stock</option>
+            <option value="out_of_stock">Out of Stock</option>
+            <option value="ordered">Ordered</option>
+          </select>
+          <input
+            type="number"
+            step="0.01"
+            placeholder={isWeightForm ? 'কেনা দাম (প্রতি kg)' : 'কেনা দাম (প্রতি পিস)'}
+            value={form.cost_price}
+            onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          <input
+            type="number"
+            step="0.01"
+            placeholder={
+              isWeightForm
+                ? `${labels.retailLabel} (প্রতি kg)`
+                : labels.retailLabel
+            }
+            value={form.retail_price}
+            onChange={(e) => setForm({ ...form, retail_price: e.target.value })}
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          {shopFeatures.enableMechanicRate && (
+            <input
+              type="number"
+              step="0.01"
+              placeholder="Mechanic দাম"
+              value={form.mechanic_price}
+              onChange={(e) =>
+                setForm({ ...form, mechanic_price: e.target.value })
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+            />
+          )}
+          <input
+            type="number"
+            step="0.01"
+            placeholder={
+              isWeightForm
+                ? `${labels.minRetailLabel} (প্রতি kg)`
+                : labels.minRetailLabel
+            }
+            value={form.min_retail_price}
+            onChange={(e) =>
+              setForm({ ...form, min_retail_price: e.target.value })
+            }
+            className="rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 py-2 text-sm"
+          />
+          {shopFeatures.enableMechanicRate && (
+            <input
+              type="number"
+              step="0.01"
+              placeholder="সর্বনিম্ন Mechanic দাম"
+              value={form.min_mechanic_price}
+              onChange={(e) =>
+                setForm({ ...form, min_mechanic_price: e.target.value })
+              }
+              className="rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-2 text-sm"
+            />
+          )}
+          <input
+            type="number"
+            step={isWeightForm ? '0.001' : '1'}
+            placeholder={isWeightForm ? 'স্টক (kg)' : 'স্টক সংখ্যা (পিস)'}
+            value={form.stock_qty}
+            onChange={(e) => setForm({ ...form, stock_qty: e.target.value })}
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          <input
+            type="number"
+            step={isWeightForm ? '0.01' : '1'}
+            placeholder={isWeightForm ? 'কম স্টক সীমা (kg)' : 'কম স্টক সীমা (min)'}
+            value={form.min_stock}
+            onChange={(e) => setForm({ ...form, min_stock: e.target.value })}
+            className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={saving || !shopId}
+          className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+        >
+          {saving ? 'সেভ হচ্ছে...' : 'সেভ করো'}
+        </button>
+      </form>
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder={labels.searchPlaceholder}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyLowStock((p) => !p)}
+            className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+              onlyLowStock
+                ? 'border-amber-600 bg-amber-600 text-white'
+                : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          >
+            শুধু কম স্টক ({lowStockCount})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="bg-transparent font-semibold text-slate-700 focus:outline-none"
+            >
+              <option value="recent">সাজান: নতুন আগে</option>
+              <option value="alpha">A → Z</option>
+              {shopFeatures.enableBikeModel && (
+                <option value="model">বাইক মডেল অনুযায়ী</option>
+              )}
+              <option value="category">ক্যাটাগরি পরপর</option>
+              <option value="low_first">কম স্টক আগে</option>
+            </select>
+          </div>
+          {shopFeatures.enableBikeModel && (
+            <select
+              value={selectedModelFilter}
+              onChange={(e) => setSelectedModelFilter(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="ALL">সব বাইক মডেল</option>
+              {uniqueBikeModels
+                .filter((m) => m !== 'ALL')
+                .map((m) => (
+                  <option key={m} value={m}>
+                    মডেল: {m}
+                  </option>
+                ))}
+            </select>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="py-6 text-center text-sm text-slate-500">লোড হচ্ছে...</p>
+      ) : filteredParts.length === 0 ? (
+        <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+          {labels.emptyText}
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          {filteredParts.map((part) => {
+            const isLow = part.displayStock <= part.displayMin;
+            const isEditing = editingId === part.id;
+            const inWishlist = toOrderList.some((x) => x.partId === part.id);
+            const isWeight = part.unitType === 'weight';
+            const stepDelta = isWeight ? 0.5 : 1;
+
+            return (
+              <div
+                key={part.id}
+                className="space-y-2 rounded-xl border border-slate-200 bg-white p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-sm font-bold text-slate-900">
+                        {part.displayName}
+                      </p>
+                      {isWeight && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                          kg
+                        </span>
+                      )}
+                      {isLow && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                          Low Stock
+                        </span>
+                      )}
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {part.displayCategory}
+                      </span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {part.displayStatus}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      কোড: {part.displayCode}
+                      {shopFeatures.enableBikeModel
+                        ? ` | মডেল: ${part.displayModel}`
+                        : ''}
+                      {` | ব্র্যান্ড: ${part.displayBrand}`}
+                      {shopFeatures.enableRackLocation
+                        ? ` | র‍্যাক: ${part.displayRack}`
+                        : ''}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      কেনা: ₹{part.displayCost} | {labels.retailLabel}: ₹
+                      {part.displayRetail}
+                      {isWeight ? '/kg' : ''} (Min ₹{part.displayMinRetail})
+                      {shopFeatures.enableMechanicRate
+                        ? ` | Mechanic: ₹${part.displayMechanic} (Min ₹${part.displayMinMechanic})`
+                        : ''}{' '}
+                      | min: {part.displayMin}
+                      {isWeight ? 'kg' : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {isStrictOwnerRole && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isEditing ? setEditingId(null) : startEditingPart(part)
+                          }
+                          className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustStock(part, -stepDelta)}
+                          className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <span className="min-w-[2.5rem] text-center text-sm font-bold">
+                      {part.displayStock}
+                      {isWeight ? 'kg' : ''}
+                    </span>
+                    {isStrictOwnerRole && (
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustStock(part, stepDelta)}
+                        className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {canDeleteAsOwner && (
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDeletePart(part)}
+                        className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCalcOpen(false)}
-                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-                >
-                  <X className="h-5 w-5" />
-                </button>
+
+                {isStrictOwnerRole && isEditing && (
+                  <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <input
+                        type="text"
+                        placeholder="নাম"
+                        value={editForm.name}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, name: e.target.value })
+                        }
+                        onBlur={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            name: toTitleCase(e.target.value),
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        placeholder="ক্যাটাগরি"
+                        value={editForm.category}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, category: e.target.value })
+                        }
+                        onBlur={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            category: toTitleCase(e.target.value) || 'General',
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      {shopFeatures.enableBikeModel && (
+                        <input
+                          type="text"
+                          placeholder="বাইক মডেল"
+                          value={editForm.bike_model}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              bike_model: e.target.value,
+                            })
+                          }
+                          onBlur={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              bike_model: toTitleCase(e.target.value),
+                            }))
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      )}
+                      <input
+                        type="text"
+                        placeholder="ব্র্যান্ড"
+                        value={editForm.brand}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, brand: e.target.value })
+                        }
+                        onBlur={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            brand: toTitleCase(e.target.value),
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      {shopFeatures.enableRackLocation && (
+                        <input
+                          type="text"
+                          placeholder="র‍্যাক লোকেশন"
+                          value={editForm.rack_location}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              rack_location: e.target.value,
+                            })
+                          }
+                          onBlur={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              rack_location: toTitleCase(e.target.value),
+                            }))
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      )}
+                      {shopFeatures.enableWeightBilling && (
+                        <select
+                          value={editForm.unit_type}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              unit_type: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-950"
+                        >
+                          <option value="piece">পিস (pcs)</option>
+                          <option value="weight">ওজন (kg)</option>
+                        </select>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <select
+                        value={editForm.restock_status}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            restock_status: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      >
+                        <option value="in_stock">In Stock</option>
+                        <option value="low_stock">Low Stock</option>
+                        <option value="out_of_stock">Out of Stock</option>
+                        <option value="ordered">Ordered</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder={isWeightEdit ? 'কেনা/kg' : 'কেনা'}
+                        value={editForm.cost_price}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            cost_price: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder={
+                          isWeightEdit
+                            ? `${labels.retailLabel}/kg`
+                            : labels.retailLabel
+                        }
+                        value={editForm.retail_price}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            retail_price: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                      {shopFeatures.enableMechanicRate && (
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="Mechanic"
+                          value={editForm.mechanic_price}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              mechanic_price: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                      )}
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder={isWeightEdit ? 'Min/kg' : 'Min Retail'}
+                        value={editForm.min_retail_price}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            min_retail_price: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-blue-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                      {shopFeatures.enableMechanicRate && (
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="Min Mechanic"
+                          value={editForm.min_mechanic_price}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              min_mechanic_price: e.target.value,
+                            })
+                          }
+                          className="rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-xs"
+                        />
+                      )}
+                      <input
+                        type="number"
+                        step={isWeightEdit ? '0.001' : '1'}
+                        placeholder={isWeightEdit ? 'স্টক (kg)' : 'স্টক'}
+                        value={editForm.stock_qty}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            stock_qty: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder="Min"
+                        value={editForm.min_stock}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            min_stock: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCalcTarget('edit');
+                          setCalcOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700"
+                      >
+                        <Calculator className="h-3.5 w-3.5" /> ক্যালকুলেটর
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
+                      >
+                        বাতিল
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingId === part.id}
+                        onClick={() => handleSaveEditPart(part)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"
+                      >
+                        <Save className="h-3.5 w-3.5" />{' '}
+                        {updatingId === part.id ? 'সেভ হচ্ছে...' : 'আপডেট সেভ করো'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAddToOrderList(part)}
+                    disabled={inWishlist}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
+                      inWishlist
+                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-300 bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />{' '}
+                    {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min="0.001"
+                      step={isWeight ? '0.001' : '1'}
+                      placeholder={isWeight ? 'kg' : 'অর্ডার পিস'}
+                      value={orderQtyMap[part.id] ?? ''}
+                      onChange={(e) =>
+                        setOrderQtyMap((prev) => ({
+                          ...prev,
+                          [part.id]: e.target.value,
+                        }))
+                      }
+                      className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                    />
+                    <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">
+                      খরচ: ₹
+                      {Math.round(
+                        part.displayCost * Number(orderQtyMap[part.id] || 0)
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handlePlaceOrder(part)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {showBarcodeModal && (
+        <BarcodePdfModal
+          parts={normalizedParts}
+          onClose={() => setShowBarcodeModal(false)}
+        />
+      )}
+
+      {partToDelete && canDeleteAsOwner && (
+        <OwnerPasswordModal
+          title="Owner পাসওয়ার্ড দিয়ে ডিলিট করুন"
+          description={`"${partToDelete.name || partToDelete.part_name}" আইটেমটি ডিলিট করতে চাইলে তোমার Owner পাসওয়ার্ড লিখো।`}
+          onConfirm={handleConfirmDeletePart}
+          onClose={() => setPartToDelete(null)}
+        />
+      )}
+
+      {calcOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Calculator className="h-5 w-5 text-blue-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  MRP ডিসকাউন্ট ক্যালকুলেটর
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalcOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  MRP (গায়ে লেখা দাম ₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  autoFocus
+                  placeholder="যেমন: 1000"
+                  value={calcMrp}
+                  onChange={(e) => setCalcMrp(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold focus:border-blue-600 focus:outline-none"
+                />
               </div>
 
-              <div className="space-y-3 text-sm">
+              <div
+                className={`grid gap-2 ${
+                  shopFeatures.enableMechanicRate ? 'grid-cols-3' : 'grid-cols-2'
+                }`}
+              >
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    MRP (গায়ে লেখা দাম ₹)
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    কেনা ছাড় (%)
                   </label>
                   <input
                     type="number"
                     min="0"
-                    step="1"
-                    autoFocus
-                    placeholder="যেমন: 1000"
-                    value={calcMrp}
-                    onChange={(e) => setCalcMrp(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold focus:border-blue-600 focus:outline-none"
+                    max="100"
+                    value={calcBuyPct}
+                    onChange={(e) => setCalcBuyPct(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
                   />
                 </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      কেনা ছাড় (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={calcBuyPct}
-                      onChange={(e) => setCalcBuyPct(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Retail ছাড় (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={calcRetailPct}
-                      onChange={(e) => setCalcRetailPct(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    {labels.retailLabel} ছাড় (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={calcRetailPct}
+                    onChange={(e) => setCalcRetailPct(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                {shopFeatures.enableMechanicRate && (
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-slate-600">
                       Mechanic ছাড় (%)
@@ -2411,90 +2483,100 @@ export default function Parts() {
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
                     />
                   </div>
-                </div>
+                )}
+              </div>
 
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Retail গ্যাপ ছাড় (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={calcRetailGapPct}
-                      onChange={(e) => setCalcRetailGapPct(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Retail সর্বোচ্চ টাকা সীমা (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={calcRetailMaxCap}
-                      onChange={(e) => setCalcRetailMaxCap(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Mechanic লাভ ছাড় (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={calcMechProfitPct}
-                      onChange={(e) => setCalcMechProfitPct(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Mechanic সর্বোচ্চ টাকা সীমা (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={calcMechMaxCap}
-                      onChange={(e) => setCalcMechMaxCap(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                    />
-                  </div>
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    {labels.retailLabel} গ্যাপ ছাড় (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={calcRetailGapPct}
+                    onChange={(e) => setCalcRetailGapPct(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                  />
                 </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    সর্বোচ্চ ছাড় সীমা (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={calcRetailMaxCap}
+                    onChange={(e) => setCalcRetailMaxCap(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                {shopFeatures.enableMechanicRate && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Mechanic লাভ ছাড় (%)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={calcMechProfitPct}
+                        onChange={(e) => setCalcMechProfitPct(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Mechanic সর্বোচ্চ টাকা সীমা (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={calcMechMaxCap}
+                        onChange={(e) => setCalcMechMaxCap(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
 
-                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center">
-                  <div className="space-y-1">
-                    <p className="text-[11px] text-slate-500">কেনা দাম</p>
-                    <p className="text-sm font-extrabold text-slate-900">
-                      ₹{calcCost}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => applySingleCalcValue('cost_price', calcCost)}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
-                    >
-                      বসান (Apply)
-                    </button>
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-[11px] text-slate-500">Retail দাম</p>
-                    <p className="text-sm font-extrabold text-blue-700">
-                      ₹{calcRetail}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        applySingleCalcValue('retail_price', calcRetail)
-                      }
-                      className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-50"
-                    >
-                      বসান (Apply)
-                    </button>
-                  </div>
+              <div
+                className={`grid gap-2 rounded-xl bg-slate-50 p-2.5 text-center ${
+                  shopFeatures.enableMechanicRate ? 'grid-cols-3' : 'grid-cols-2'
+                }`}
+              >
+                <div className="space-y-1">
+                  <p className="text-[11px] text-slate-500">কেনা দাম</p>
+                  <p className="text-sm font-extrabold text-slate-900">
+                    ₹{calcCost}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => applySingleCalcValue('cost_price', calcCost)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    বসান (Apply)
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[11px] text-slate-500">{labels.retailLabel}</p>
+                  <p className="text-sm font-extrabold text-blue-700">
+                    ₹{calcRetail}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applySingleCalcValue('retail_price', calcRetail)
+                    }
+                    className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-50"
+                  >
+                    বসান (Apply)
+                  </button>
+                </div>
+                {shopFeatures.enableMechanicRate && (
                   <div className="space-y-1">
                     <p className="text-[11px] text-slate-500">Mechanic দাম</p>
                     <p className="text-sm font-extrabold text-emerald-700">
@@ -2510,26 +2592,28 @@ export default function Parts() {
                       বসান (Apply)
                     </button>
                   </div>
-                </div>
+                )}
+              </div>
 
-                <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/60 p-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-800">
-                      সর্বনিম্ন Retail দাম: ₹{calcMinRetail}{' '}
-                      <span className="font-normal text-slate-600">
-                        (সর্বনিম্ন লাভ: ₹{calcMinRetailMargin})
-                      </span>
+              <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/60 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800">
+                    {labels.minRetailLabel}: ₹{calcMinRetail}{' '}
+                    <span className="font-normal text-slate-600">
+                      (সর্বনিম্ন লাভ: ₹{calcMinRetailMargin})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        applySingleCalcValue('min_retail_price', calcMinRetail)
-                      }
-                      className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
-                    >
-                      বসান (Apply)
-                    </button>
-                  </div>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applySingleCalcValue('min_retail_price', calcMinRetail)
+                    }
+                    className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
+                  >
+                    বসান (Apply)
+                  </button>
+                </div>
+                {shopFeatures.enableMechanicRate && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
                       সর্বনিম্ন Mechanic দাম: ₹{calcMinMech}{' '}
@@ -2547,29 +2631,29 @@ export default function Parts() {
                       বসান (Apply)
                     </button>
                   </div>
-                </div>
+                )}
+              </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCalcOpen(false)}
-                    className="flex-1 rounded-lg border border-slate-300 bg-white py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    বন্ধ করুন
-                  </button>
-                  <button
-                    type="button"
-                    onClick={applyAllCalcValues}
-                    className="flex-1 rounded-lg bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-700"
-                  >
-                    সব দাম বসান (Apply All)
-                  </button>
-                </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCalcOpen(false)}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  বন্ধ করুন
+                </button>
+                <button
+                  type="button"
+                  onClick={applyAllCalcValues}
+                  className="flex-1 rounded-lg bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-700"
+                >
+                  সব দাম বসান (Apply All)
+                </button>
               </div>
             </div>
           </div>
-        )}
-      </div>
-    </AppShell>
+        </div>
+      )}
+    </div>
   );
 }
