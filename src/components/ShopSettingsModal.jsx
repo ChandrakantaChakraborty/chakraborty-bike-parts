@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Store } from 'lucide-react';
 import { supabase } from '../config/supabase';
 
@@ -35,12 +35,31 @@ const PRESETS = {
   },
 };
 
+function normalizeType(rawType) {
+  const val = String(rawType || '').trim().toLowerCase();
+  if (val === 'grocery' || val === 'kirana') return 'grocery';
+  if (
+    val === 'stationery' ||
+    val === 'stationery_toys' ||
+    val === 'book_shop' ||
+    val === 'books'
+  ) {
+    return 'stationery';
+  }
+  if (val === 'bike_parts' || val === 'spare_parts') return 'bike_parts';
+  return 'bike_parts';
+}
+
 export default function ShopSettingsModal({ shop, onClose, onSaved }) {
-  const [businessType, setBusinessType] = useState(
-    shop?.business_type || 'bike_parts'
+  const [businessType, setBusinessType] = useState(() =>
+    normalizeType(shop?.business_type)
   );
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+
+  useEffect(() => {
+    setBusinessType(normalizeType(shop?.business_type));
+  }, [shop?.business_type]);
 
   if (!shop?.id) return null;
 
@@ -49,20 +68,25 @@ export default function ShopSettingsModal({ shop, onClose, onSaved }) {
     setErr('');
     const preset = PRESETS[businessType] || PRESETS.bike_parts;
 
-    const { error } = await supabase
+    const { data: updatedRows, error } = await supabase
       .from('shops')
       .update({
         business_type: businessType,
         features: { ...(shop.features || {}), ...preset.features },
       })
-      .eq('id', shop.id);
+      .eq('id', shop.id)
+      .select('id, business_type, features');
 
     setSaving(false);
     if (error) {
       setErr(error.message || 'সেটিং সেভ করা যায়নি');
       return;
     }
-    onSaved?.();
+    if (!updatedRows || updatedRows.length === 0) {
+      setErr('সেভ করার অনুমতি নেই (শুধু এই দোকানের Owner বদলাতে পারবে)।');
+      return;
+    }
+    await onSaved?.(updatedRows[0]);
     onClose?.();
   };
 
@@ -107,8 +131,9 @@ export default function ShopSettingsModal({ shop, onClose, onSaved }) {
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
+            className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"
           >
             বাতিল
           </button>
