@@ -37,20 +37,25 @@ export function toWhatsAppPhone(rawPhone) {
   return digits;
 }
 
-function formatMoney(v) {
+function formatNum(v) {
   const n = Number(v || 0);
-  return `₹${Number.isFinite(n) ? n.toFixed(0) : '0'}`;
+  if (!Number.isFinite(n)) return '0';
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+}
+
+function formatMoney(v) {
+  return `₹${formatNum(v)}`;
 }
 
 export function buildBillTextMessage(bill = {}, shopOrBrand = null) {
   const brand = resolveShopBrand(shopOrBrand || bill.shop || bill.brand);
   const items = Array.isArray(bill.items) ? bill.items : [];
   const lines = items.map((it, i) => {
-    const name = it.part_name || it.name || `Part #${it.part_id || i + 1}`;
+    const name = it.part_name || it.name || `Item #${it.part_id || i + 1}`;
     const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
     const price = Number(it.unit_price ?? it.price ?? 0) || 0;
     const lineTotal = Number(it.line_total ?? qty * price) || 0;
-    return `${i + 1}. ${name} × ${qty} = ${formatMoney(lineTotal)}`;
+    return `${i + 1}. ${name} × ${formatNum(qty)} = ${formatMoney(lineTotal)}`;
   });
 
   const dateStr = bill.createdAt
@@ -68,7 +73,7 @@ export function buildBillTextMessage(bill = {}, shopOrBrand = null) {
     `তারিখ: ${dateStr}`,
     `কাস্টমার: ${bill.customerName || 'Walk-in Customer'}`,
     `ফোন: ${bill.customerPhone || '-'}`,
-    lines.length ? `\n*পার্টসের বিবরণ:*\n${lines.join('\n')}` : '',
+    lines.length ? `\n*আইটেমের বিবরণ:*\n${lines.join('\n')}` : '',
     `────────────────────`,
     `মোট বিল: *${formatMoney(bill.totalAmount)}*`,
     `জমা: ${formatMoney(bill.paidAmount)}`,
@@ -90,7 +95,10 @@ export function buildCustomerDueTextMessage(customer = {}, shopOrBrand = null) {
   const blocks = dateGroups.map((dg) => {
     const billLines = (dg.bills || []).map((b) => {
       const partShort = (b.items || [])
-        .map((it) => `${it.part_name || 'Part'}×${it.qty ?? it.quantity ?? 1}`)
+        .map(
+          (it) =>
+            `${it.part_name || 'Item'}×${formatNum(it.qty ?? it.quantity ?? 1)}`
+        )
         .join(', ');
       return `  • বিল ${b.billNumber}: মোট ${formatMoney(b.totalAmount)}, জমা ${formatMoney(b.paidAmount)}, বাকি *${formatMoney(b.dueAmount)}*${partShort ? ` (${partShort})` : ''}`;
     });
@@ -176,15 +184,15 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   y += 18;
 
   for (const it of bill.items || []) {
-    const name = String(it.part_name || it.name || `Part #${it.part_id || ''}`).slice(0, 44);
+    const name = String(it.part_name || it.name || `Item #${it.part_id || ''}`).slice(0, 44);
     const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
     const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
     const total = Number(it.line_total ?? qty * rate) || 0;
 
     doc.text(name, margin, y);
-    doc.text(String(qty), 340, y);
-    doc.text(String(rate), 400, y);
-    doc.text(String(total), 490, y);
+    doc.text(formatNum(qty), 340, y);
+    doc.text(formatNum(rate), 400, y);
+    doc.text(formatNum(total), 490, y);
     y += 18;
     if (y > 720) {
       doc.addPage();
@@ -196,10 +204,10 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   doc.line(margin, y, 555, y);
   y += 22;
   doc.setFontSize(12);
-  doc.text(`Total: Rs. ${Number(bill.totalAmount || 0)}`, margin, y);
-  doc.text(`Paid: Rs. ${Number(bill.paidAmount || 0)}`, 190, y);
-  doc.text(`Discount: Rs. ${Number(bill.discountAmount || 0)}`, 315, y);
-  doc.text(`Due: Rs. ${Number(bill.dueAmount || 0)}`, 465, y);
+  doc.text(`Total: Rs. ${formatNum(bill.totalAmount)}`, margin, y);
+  doc.text(`Paid: Rs. ${formatNum(bill.paidAmount)}`, 190, y);
+  doc.text(`Discount: Rs. ${formatNum(bill.discountAmount)}`, 315, y);
+  doc.text(`Due: Rs. ${formatNum(bill.dueAmount)}`, 465, y);
 
   return doc.output('blob');
 }
@@ -258,20 +266,20 @@ export function createBrandedBillImageBlob(bill = {}, shopOrBrand = null) {
 
   let y = 282;
   ctx.font = 'bold 18px sans-serif';
-  ctx.fillText('পার্টস', 40, y);
+  ctx.fillText('আইটেম', 40, y);
   ctx.fillText('পরিমাণ', 540, y);
   ctx.fillText('দাম', 720, y);
   y += 34;
 
   ctx.font = '18px sans-serif';
   items.forEach((it, idx) => {
-    const name = `${idx + 1}. ${it.part_name || it.name || 'Part'}`;
+    const name = `${idx + 1}. ${it.part_name || it.name || 'Item'}`;
     const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
     const total = Number(it.line_total ?? qty * Number(it.unit_price ?? it.price ?? 0)) || 0;
     ctx.fillStyle = '#0f172a';
     ctx.fillText(name.slice(0, 42), 40, y);
-    ctx.fillText(`${qty}`, 560, y);
-    ctx.fillText(`₹${total}`, 720, y);
+    ctx.fillText(formatNum(qty), 560, y);
+    ctx.fillText(`₹${formatNum(total)}`, 720, y);
     y += 42;
   });
 
@@ -282,14 +290,14 @@ export function createBrandedBillImageBlob(bill = {}, shopOrBrand = null) {
 
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 21px sans-serif';
-  ctx.fillText(`মোট: ₹${Number(bill.totalAmount || 0)}`, 65, y + 55);
-  ctx.fillText(`জমা: ₹${Number(bill.paidAmount || 0)}`, 290, y + 55);
+  ctx.fillText(`মোট: ₹${formatNum(bill.totalAmount)}`, 65, y + 55);
+  ctx.fillText(`জমা: ₹${formatNum(bill.paidAmount)}`, 290, y + 55);
   ctx.fillStyle = '#be123c';
-  ctx.fillText(`বাকি: ₹${Number(bill.dueAmount || 0)}`, 540, y + 55);
+  ctx.fillText(`বাকি: ₹${formatNum(bill.dueAmount)}`, 540, y + 55);
 
   ctx.fillStyle = '#475569';
   ctx.font = '16px sans-serif';
-  ctx.fillText(`ছাড়: ₹${Number(bill.discountAmount || 0)}  •  ধন্যবাদ`, 65, y + 96);
+  ctx.fillText(`ছাড়: ₹${formatNum(bill.discountAmount)}  •  ধন্যবাদ`, 65, y + 96);
 
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), 'image/png');
@@ -334,15 +342,30 @@ export async function shareFileOrFallback({
     const file = new File([blob], fileName, { type: mimeType });
     if (
       typeof navigator !== 'undefined' &&
-      navigator.canShare &&
-      navigator.canShare({ files: [file] })
+      typeof navigator.share === 'function' &&
+      (!navigator.canShare || navigator.canShare({ files: [file] }))
     ) {
-      await navigator.share({
-        title: brand.name,
-        text: textMessage,
-        files: [file],
-      });
-      return { ok: true, mode: 'file-share' };
+      try {
+        await navigator.share({
+          title: brand.name,
+          text: textMessage,
+          files: [file],
+        });
+        return { ok: true, mode: 'file-share' };
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { ok: false, mode: 'cancelled' };
+        }
+        // Retry with file-only share (some mobile browsers reject text + files together)
+        try {
+          await navigator.share({ files: [file] });
+          return { ok: true, mode: 'file-share-only' };
+        } catch (err2) {
+          if (err2?.name === 'AbortError') {
+            return { ok: false, mode: 'cancelled' };
+          }
+        }
+      }
     }
   } catch {
     // Fallback below
