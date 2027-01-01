@@ -10,20 +10,38 @@ import { recordActivityLog } from '../services/auditService';
 
 const AuthContext = createContext(null);
 
+export function normalizeBusinessType(rawType) {
+  const val = String(rawType || '').trim().toLowerCase();
+  if (val === 'grocery' || val === 'kirana') return 'grocery';
+  if (
+    val === 'stationery' ||
+    val === 'stationery_toys' ||
+    val === 'book_shop' ||
+    val === 'books'
+  ) {
+    return 'stationery';
+  }
+  if (val === 'bike_parts' || val === 'spare_parts') return 'bike_parts';
+  return 'bike_parts';
+}
+
 export function buildShopFeatures(shop) {
-  const businessType = shop?.business_type || 'bike_parts';
+  const businessType = normalizeBusinessType(shop?.business_type);
   const raw =
     shop?.features && typeof shop.features === 'object' ? shop.features : {};
   const isBikeParts = businessType === 'bike_parts';
   const isGrocery = businessType === 'grocery';
+  const isStationery = businessType === 'stationery';
 
   return {
     businessType,
-    fastSelection: Boolean(raw.fast_selection ?? isGrocery),
+    fastSelection: Boolean(raw.fast_selection ?? (isGrocery || isStationery)),
     enableWeightBilling: Boolean(raw.enable_weight_billing ?? isGrocery),
-    enableMechanicRate: raw.enable_mechanic_rate ?? isBikeParts,
-    enableBikeModel: raw.enable_bike_model ?? isBikeParts,
-    enableRackLocation: raw.enable_rack_location ?? isBikeParts,
+    enableMechanicRate: Boolean(raw.enable_mechanic_rate ?? isBikeParts),
+    enableBikeModel: Boolean(raw.enable_bike_model ?? isBikeParts),
+    enableRackLocation: Boolean(
+      raw.enable_rack_location ?? (isBikeParts || isStationery)
+    ),
   };
 }
 
@@ -85,6 +103,23 @@ export function AuthProvider({ children }) {
     },
     [fetchShop]
   );
+
+  const refreshAuth = useCallback(async () => {
+    const userId = session?.user?.id || profile?.id;
+    if (!userId) return;
+
+    const { profileData, shopData } = await fetchProfile(userId);
+    if (profileData && profileData.is_active === false) {
+      await supabase.auth.signOut();
+      setProfile(null);
+      setShop(null);
+      setSession(null);
+      setAuthError('Your account has been deactivated. Contact Super Admin.');
+      return;
+    }
+    if (profileData) setProfile(profileData);
+    if (shopData) setShop(shopData);
+  }, [session?.user?.id, profile?.id, fetchProfile]);
 
   useEffect(() => {
     let mounted = true;
@@ -225,7 +260,7 @@ export function AuthProvider({ children }) {
   };
 
   const shopId = profile?.shop_id || shop?.id || null;
-  const businessType = shop?.business_type || 'bike_parts';
+  const businessType = normalizeBusinessType(shop?.business_type);
   const shopFeatures = buildShopFeatures(shop);
   const role = profile?.role || 'staff';
   const isSuperAdmin = role === 'super_admin';
@@ -250,6 +285,7 @@ export function AuthProvider({ children }) {
         signIn,
         signOut,
         toggleSimpleMode,
+        refreshAuth,
       }}
     >
       {children}
