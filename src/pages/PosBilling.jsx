@@ -4,7 +4,6 @@ import { useAuth } from '../context/AuthContext';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import { toTitleCase } from '../utils/textFormat';
 import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
-import WeightPriceModal from '../components/WeightPriceModal';
 import {
   Camera,
   CheckCircle2,
@@ -14,10 +13,13 @@ import {
   Image as ImageIcon,
   MessageCircle,
   Minus,
+  Package,
   Phone,
   Plus,
+  Printer,
   Receipt,
   RefreshCw,
+  Scale,
   Search,
   ShoppingCart,
   Trash2,
@@ -38,6 +40,21 @@ function normalizeIndianPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
   if (digits.length >= 10) return digits.slice(-10);
   return digits;
+}
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function formatQty(val) {
+  const num = Number(val || 0);
+  if (!Number.isFinite(num)) return '0';
+  return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(3)));
 }
 
 function getPosLabels(businessType) {
@@ -66,24 +83,386 @@ function getPosLabels(businessType) {
   }
 }
 
+function getPackMeta(part, unitPrice) {
+  const packUnit = String(part?.pack_unit || '').trim();
+  const packSize = Number(part?.pack_size || 0);
+  if (!packUnit || !Number.isFinite(packSize) || packSize <= 0) return null;
+  const customPrice = Number(part?.pack_price || 0);
+  const packPrice =
+    Number.isFinite(customPrice) && customPrice > 0
+      ? Number(customPrice.toFixed(2))
+      : Number((Number(unitPrice || 0) * packSize).toFixed(2));
+  return { packUnit, packSize, packPrice };
+}
+
+function getCartBaseQtyForPart(cartList, partId) {
+  return cartList.reduce((sum, item) => {
+    if (String(item.part.id) !== String(partId)) return sum;
+    const qtyNum = Number(item.qty || 0);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) return sum;
+    if (item.isPack) return sum + qtyNum * Number(item.packSize || 1);
+    return sum + qtyNum;
+  }, 0);
+}
+
+function printBillReceipt(bill, shopInfo, paperSize = '58mm') {
+  const is80 = paperSize === '80mm';
+  const pageW = is80 ? '80mm' : '58mm';
+  const bodyW = is80 ? '74mm' : '54mm';
+  const dateStr = bill.createdAt
+    ? new Date(bill.createdAt).toLocaleString('en-IN')
+    : new Date().toLocaleString('en-IN');
+
+  const rowsHtml = (bill.items || [])
+    .map((it) => {
+      const qtyStr = formatQty(it.qty);
+      const priceStr = Number(it.unit_price || 0).toFixed(2);
+      const totalStr = Number(it.line_total || 0).toFixed(2);
+      return `
+        <tr>
+          <td colspan="3" style="padding-top:4px;font-weight:700;">${escapeHtml(it.part_name || 'Item')}</td>
+        </tr>
+        <tr style="border-bottom:1px dotted #aaa;">
+          <td style="padding-bottom:4px;color:#333;">${escapeHtml(qtyStr)} × ₹${escapeHtml(priceStr)}</td>
+          <td></td>
+          <td style="padding-bottom:4px;text-align:right;font-weight:700;">₹${escapeHtml(totalStr)}</td>
+        </tr>`;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(bill.billNumber || 'Bill')}</title>
+  <style>
+    @page { size: ${pageW} auto; margin: 2mm; }
+    * { box-sizing: border-box; }
+    body {
+      width: ${bodyW};
+      margin: 0 auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: ${is80 ? '12px' : '11px'};
+      color: #000;
+      line-height: 1.35;
+    }
+    .center { text-align: center; }
+    .line { border-top: 1px dashed #000; margin: 6px 0; }
+    table { width: 100%; border-collapse: collapse; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+    .bold { font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="center">
+    <div style="font-size:${is80 ? '16px' : '14px'};font-weight:800;">${escapeHtml(shopInfo?.name || 'Shop')}</div>
+    ${shopInfo?.ownerPhone ? `<div>Ph: ${escapeHtml(shopInfo.ownerPhone)}</div>` : ''}
+  </div>
+  <div class="line"></div>
+  <div class="row"><span>Bill:</span><span class="bold">${escapeHtml(bill.billNumber || '-')}</span></div>
+  <div class="row"><span>Date:</span><span>${escapeHtml(dateStr)}</span></div>
+  <div class="row"><span>Customer:</span><span>${escapeHtml(bill.customerName || 'Walk-in')}</span></div>
+  ${bill.customerPhone ? `<div class="row"><span>Phone:</span><span>${escapeHtml(bill.customerPhone)}</span></div>` : ''}
+  <div class="line"></div>
+  <table>${rowsHtml}</table>
+  <div class="line"></div>
+  <div class="row bold"><span>Total:</span><span>₹${Number(bill.totalAmount || 0).toFixed(2)}</span></div>
+  ${Number(bill.discountAmount || 0) > 0 ? `<div class="row"><span>Discount:</span><span>-₹${Number(bill.discountAmount).toFixed(2)}</span></div>` : ''}
+  <div class="row"><span>Paid:</span><span>₹${Number(bill.paidAmount || 0).toFixed(2)}</span></div>
+  ${Number(bill.dueAmount || 0) > 0 ? `<div class="row bold"><span>Due:</span><span>₹${Number(bill.dueAmount).toFixed(2)}</span></div>` : ''}
+  <div class="line"></div>
+  <div class="center" style="margin-top:6px;">ধন্যবাদ! আবার আসবেন।</div>
+</body>
+</html>`;
+
+  const printWin = window.open('', '_blank', 'width=400,height=650');
+  if (printWin) {
+    printWin.document.open();
+    printWin.document.write(html);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => {
+      try {
+        printWin.print();
+      } catch {}
+    }, 250);
+    return;
+  }
+
+  // Fallback hidden iframe if popup is blocked
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => iframe.remove(), 1000);
+      }
+    }, 250);
+  }
+}
+
+function TwoWayWeightPriceModal({ part, ratePerKg, onClose, onConfirm }) {
+  const maxStock = Number(part?.current_stock ?? part?.stock_qty ?? 0);
+  const safeRate = Math.max(0, Number(ratePerKg || 0));
+
+  const [kgInput, setKgInput] = useState('1');
+  const [gramInput, setGramInput] = useState('1000');
+  const [priceInput, setPriceInput] = useState(
+    safeRate > 0 ? String(Number(safeRate.toFixed(2))) : ''
+  );
+
+  const parsedKg = Number(kgInput || 0);
+  const parsedPrice = Number(priceInput || 0);
+  const isOverStock = maxStock > 0 && parsedKg > maxStock;
+  const isValid = parsedKg > 0 && safeRate > 0 && !isOverStock;
+
+  const updateFromKg = (rawVal) => {
+    setKgInput(rawVal);
+    if (rawVal === '') {
+      setGramInput('');
+      setPriceInput('');
+      return;
+    }
+    const kg = parseFloat(rawVal);
+    if (!Number.isFinite(kg) || kg < 0) return;
+    setGramInput(String(Math.round(kg * 1000)));
+    setPriceInput(String(Number((kg * safeRate).toFixed(2))));
+  };
+
+  const updateFromGrams = (rawVal) => {
+    setGramInput(rawVal);
+    if (rawVal === '') {
+      setKgInput('');
+      setPriceInput('');
+      return;
+    }
+    const gm = parseFloat(rawVal);
+    if (!Number.isFinite(gm) || gm < 0) return;
+    const kg = Number((gm / 1000).toFixed(3));
+    setKgInput(String(kg));
+    setPriceInput(String(Number((kg * safeRate).toFixed(2))));
+  };
+
+  const updateFromPrice = (rawVal) => {
+    setPriceInput(rawVal);
+    if (rawVal === '') {
+      setKgInput('');
+      setGramInput('');
+      return;
+    }
+    const amt = parseFloat(rawVal);
+    if (!Number.isFinite(amt) || amt < 0 || safeRate <= 0) return;
+    const kg = Number((amt / safeRate).toFixed(3));
+    setKgInput(String(kg));
+    setGramInput(String(Math.round(kg * 1000)));
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!isValid) return;
+    const finalKg = Number(parsedKg.toFixed(3));
+    const finalTotal = Number((finalKg * safeRate).toFixed(2));
+    onConfirm({
+      qty: finalKg,
+      unitPrice: safeRate,
+      lineTotal: finalTotal,
+      unitLabel: 'kg',
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <Scale className="h-5 w-5 text-amber-600" />
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                {part?.part_name || part?.name}
+              </h3>
+              <p className="text-xs font-semibold text-slate-500">
+                দর: <strong className="text-blue-700">₹{safeRate}/kg</strong> • স্টক:{' '}
+                <strong>{formatQty(maxStock)} kg</strong>
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="mb-1 block text-xs font-bold text-slate-700">
+              টাকা লিখুন (₹) → ওজন অটো বের হবে
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              inputMode="decimal"
+              value={priceInput}
+              onChange={(e) => updateFromPrice(e.target.value)}
+              placeholder="যেমন: 50"
+              className="w-full rounded-xl border-2 border-blue-300 bg-blue-50/40 px-3 py-2.5 text-lg font-extrabold text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">
+                ওজন (kg)
+              </label>
+              <input
+                type="number"
+                step="0.001"
+                min="0"
+                inputMode="decimal"
+                value={kgInput}
+                onChange={(e) => updateFromKg(e.target.value)}
+                placeholder="যেমন: 0.5"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold text-slate-900 focus:border-amber-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">
+                ওজন (গ্রাম)
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                inputMode="numeric"
+                value={gramInput}
+                onChange={(e) => updateFromGrams(e.target.value)}
+                placeholder="যেমন: 500"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold text-slate-900 focus:border-amber-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-1">
+            <div className="flex flex-wrap gap-1.5">
+              {[100, 250, 500, 1000, 2000].map((gm) => (
+                <button
+                  key={gm}
+                  type="button"
+                  onClick={() => updateFromGrams(String(gm))}
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                >
+                  {gm >= 1000 ? `${gm / 1000} kg` : `${gm}g`}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[10, 20, 50, 100, 200].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => updateFromPrice(String(amt))}
+                  className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                >
+                  ₹{amt}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isOverStock && (
+            <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
+              স্টক আছে মাত্র {formatQty(maxStock)} kg!
+            </p>
+          )}
+
+          <div className="flex items-center justify-between rounded-xl bg-slate-100 px-3 py-2.5 text-sm font-extrabold text-slate-900">
+            <span>
+              {formatQty(parsedKg)} kg ({Math.round(parsedKg * 1000)}g)
+            </span>
+            <span className="text-blue-700">
+              ₹{Number.isFinite(parsedPrice) ? Number(parsedPrice.toFixed(2)) : 0}
+            </span>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-700"
+            >
+              বাতিল
+            </button>
+            <button
+              type="submit"
+              disabled={!isValid}
+              className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              কার্টে যোগ করুন
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export default function PosBilling() {
   const auth = useAuth?.() || {};
   const shop = auth.shop || null;
   const shopId = auth.shopId || shop?.id || null;
   const businessType = auth.businessType || shop?.business_type || 'bike_parts';
   const shopFeatures = useMemo(() => {
-    if (auth.shopFeatures) return auth.shopFeatures;
+    const raw =
+      shop?.features && typeof shop.features === 'object' ? shop.features : {};
     const isBike = businessType === 'bike_parts';
     const isGrocery = businessType === 'grocery';
+    const isStationery = businessType === 'stationery';
+    const base = auth.shopFeatures || {};
     return {
       businessType,
-      fastSelection: isGrocery,
-      enableWeightBilling: isGrocery,
-      enableMechanicRate: isBike,
-      enableBikeModel: isBike,
-      enableRackLocation: isBike,
+      fastSelection: Boolean(
+        base.fastSelection ?? raw.fast_selection ?? (isGrocery || isStationery)
+      ),
+      enableWeightBilling: Boolean(
+        base.enableWeightBilling ?? raw.enable_weight_billing ?? isGrocery
+      ),
+      enablePackBilling: Boolean(
+        base.enablePackBilling ??
+          raw.enable_pack_billing ??
+          (isGrocery || isStationery)
+      ),
+      enableMechanicRate: Boolean(
+        base.enableMechanicRate ?? raw.enable_mechanic_rate ?? isBike
+      ),
+      enableBikeModel: Boolean(
+        base.enableBikeModel ?? raw.enable_bike_model ?? isBike
+      ),
+      enableRackLocation: Boolean(
+        base.enableRackLocation ??
+          raw.enable_rack_location ??
+          (isBike || isStationery)
+      ),
     };
-  }, [auth.shopFeatures, businessType]);
+  }, [auth.shopFeatures, businessType, shop?.features]);
 
   const labels = useMemo(() => getPosLabels(businessType), [businessType]);
 
@@ -97,6 +476,7 @@ export default function PosBilling() {
   const [parts, setParts] = useState([]);
   const [loadingParts, setLoadingParts] = useState(true);
   const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [customerType, setCustomerType] = useState('retail');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -119,7 +499,7 @@ export default function PosBilling() {
 
   const [customerOrders, setCustomerOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
-  const [showOrdersPanel, setShowOrdersPanel] = useState(true);
+  const [showOrdersPanel, setShowOrdersPanel] = useState(false);
   const [orderFilter, setOrderFilter] = useState('pending');
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [updatingOrderId, setUpdatingOrderId] = useState(null);
@@ -305,14 +685,23 @@ export default function PosBilling() {
   useEffect(() => {
     setCart((prev) =>
       prev.map((item) => {
+        if (item.isPack) {
+          const baseRate = getUnitPrice(item.part, customerType);
+          const meta = getPackMeta(item.part, baseRate);
+          const unitPrice = meta ? meta.packPrice : item.unitPrice;
+          const qtyNum = Math.max(1, Number(item.qty) || 1);
+          return {
+            ...item,
+            unitPrice,
+            lineTotal: Number((unitPrice * qtyNum).toFixed(2)),
+          };
+        }
         const unitPrice = getUnitPrice(item.part, customerType);
         const isWeight = item.unitLabel === 'kg' || item.part.unit_type === 'weight';
         const qtyNum = isWeight
           ? Math.max(0.001, Number(item.qty) || 0.001)
           : Math.max(1, Number(item.qty) || 1);
-        const lineTotal = isWeight
-          ? Number((unitPrice * qtyNum).toFixed(2))
-          : unitPrice * qtyNum;
+        const lineTotal = Number((unitPrice * qtyNum).toFixed(2));
         return { ...item, unitPrice, lineTotal };
       })
     );
@@ -335,32 +724,97 @@ export default function PosBilling() {
       }
       const unitPrice = getUnitPrice(part, customerType);
       setCart((prev) => {
+        const usedBase = getCartBaseQtyForPart(prev, part.id);
+        if (usedBase + 1 > available) {
+          setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${formatQty(available)} আছে।`);
+          return prev;
+        }
         const idx = prev.findIndex(
-          (x) => x.part.id === part.id && x.unitLabel !== 'kg'
+          (x) => x.part.id === part.id && x.unitLabel === 'pcs'
         );
         if (idx > -1) {
           const currentQty = Math.max(1, Number(prev[idx].qty) || 1);
-          if (currentQty + 1 > available) {
-            setError(`"${partLabel}"-এর সর্বোচ্চ স্টক ${available} আছে।`);
-            return prev;
-          }
           const nextQty = currentQty + 1;
           const updated = [...prev];
           updated[idx] = {
             ...updated[idx],
             qty: nextQty,
             unitPrice,
-            lineTotal: unitPrice * nextQty,
+            lineTotal: Number((unitPrice * nextQty).toFixed(2)),
           };
           return updated;
         }
         return [
           ...prev,
-          { part, qty: 1, unitPrice, lineTotal: unitPrice, unitLabel: 'pcs' },
+          {
+            part,
+            qty: 1,
+            unitPrice,
+            lineTotal: unitPrice,
+            unitLabel: 'pcs',
+            isPack: false,
+          },
         ];
       });
     },
     [customerType, getUnitPrice]
+  );
+
+  const addPackToCart = useCallback(
+    (part) => {
+      setError('');
+      setMessage('');
+      const partLabel = part.part_name || part.name || 'Item';
+      const unitRate = getUnitPrice(part, customerType);
+      const packMeta = getPackMeta(part, unitRate);
+      if (!packMeta) return;
+
+      const available = Number(part.current_stock ?? part.stock_qty ?? 0);
+      const baseUnit =
+        shopFeatures.enableWeightBilling && part.unit_type === 'weight'
+          ? 'kg'
+          : 'pcs';
+      const labelKey = `pack:${packMeta.packUnit}`;
+
+      setCart((prev) => {
+        const usedBase = getCartBaseQtyForPart(prev, part.id);
+        if (usedBase + packMeta.packSize > available) {
+          setError(
+            `"${partLabel}"-এর ১ ${packMeta.packUnit} (${packMeta.packSize} ${baseUnit}) দেওয়ার মতো স্টক নেই! বাকি: ${formatQty(available - usedBase)} ${baseUnit}`
+          );
+          return prev;
+        }
+        const idx = prev.findIndex(
+          (x) => x.part.id === part.id && x.unitLabel === labelKey
+        );
+        if (idx > -1) {
+          const nextQty = Math.max(1, Number(prev[idx].qty) || 1) + 1;
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            qty: nextQty,
+            unitPrice: packMeta.packPrice,
+            lineTotal: Number((packMeta.packPrice * nextQty).toFixed(2)),
+          };
+          return updated;
+        }
+        return [
+          ...prev,
+          {
+            part,
+            qty: 1,
+            unitPrice: packMeta.packPrice,
+            lineTotal: packMeta.packPrice,
+            unitLabel: labelKey,
+            isPack: true,
+            packUnit: packMeta.packUnit,
+            packSize: packMeta.packSize,
+            baseUnit,
+          },
+        ];
+      });
+    },
+    [customerType, getUnitPrice, shopFeatures.enableWeightBilling]
   );
 
   const handleSelectPart = useCallback(
@@ -384,17 +838,29 @@ export default function PosBilling() {
   );
 
   const handleConfirmWeightItem = useCallback(
-    ({ qty, unitPrice, lineTotal, unitLabel }) => {
+    ({ qty, unitPrice, lineTotal }) => {
       if (!weightTargetPart) return;
       const part = weightTargetPart;
       setCart((prev) => {
+        const usedOther = prev.reduce((sum, x) => {
+          if (String(x.part.id) !== String(part.id) || x.unitLabel === 'kg') {
+            return sum;
+          }
+          return (
+            sum +
+            (x.isPack
+              ? Number(x.qty || 0) * Number(x.packSize || 1)
+              : Number(x.qty || 0))
+          );
+        }, 0);
+        const maxStock = Number(part.current_stock ?? part.stock_qty ?? 0);
+        const remaining = Math.max(0, Number((maxStock - usedOther).toFixed(3)));
         const idx = prev.findIndex(
           (x) => x.part.id === part.id && x.unitLabel === 'kg'
         );
         if (idx > -1) {
           const nextQty = Number((Number(prev[idx].qty || 0) + qty).toFixed(3));
-          const maxStock = Number(part.current_stock ?? part.stock_qty ?? 0);
-          const safeQty = maxStock > 0 ? Math.min(nextQty, maxStock) : nextQty;
+          const safeQty = maxStock > 0 ? Math.min(nextQty, remaining) : nextQty;
           const updated = [...prev];
           updated[idx] = {
             ...updated[idx],
@@ -402,14 +868,26 @@ export default function PosBilling() {
             unitPrice,
             lineTotal: Number((unitPrice * safeQty).toFixed(2)),
             unitLabel: 'kg',
+            isPack: false,
           };
           return updated;
         }
-        return [...prev, { part, qty, unitPrice, lineTotal, unitLabel: 'kg' }];
+        const safeQty = maxStock > 0 ? Math.min(qty, remaining) : qty;
+        return [
+          ...prev,
+          {
+            part,
+            qty: safeQty,
+            unitPrice,
+            lineTotal: Number((unitPrice * safeQty).toFixed(2)),
+            unitLabel: 'kg',
+            isPack: false,
+          },
+        ];
       });
       setWeightTargetPart(null);
       setMessage(
-        `${part.part_name || part.name} — ${qty} kg (₹${lineTotal}) কার্টে যোগ হয়েছে।`
+        `${part.part_name || part.name} — ${formatQty(qty)} kg (₹${lineTotal}) কার্টে যোগ হয়েছে।`
       );
     },
     [weightTargetPart]
@@ -456,6 +934,7 @@ export default function PosBilling() {
         unitPrice,
         lineTotal: Number((unitPrice * safeQty).toFixed(2)),
         unitLabel: isWeight ? 'kg' : 'pcs',
+        isPack: false,
       });
     }
 
@@ -651,12 +1130,25 @@ export default function PosBilling() {
           const currentQty = Number(item.qty) || 0;
           const nextQty = Number((currentQty + delta * step).toFixed(3));
           if (nextQty <= 0) return null;
+
           const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
-          if (nextQty > maxStock) {
+          const otherBaseUsed = prev.reduce((sum, x) => {
+            if (x.part.id === partId && x.unitLabel === unitLabel) return sum;
+            if (x.part.id !== partId) return sum;
+            return (
+              sum +
+              (x.isPack
+                ? Number(x.qty || 0) * Number(x.packSize || 1)
+                : Number(x.qty || 0))
+            );
+          }, 0);
+          const nextBase = item.isPack
+            ? nextQty * Number(item.packSize || 1)
+            : nextQty;
+
+          if (otherBaseUsed + nextBase > maxStock) {
             setError(
-              `"${item.part.part_name || 'Item'}"-এর স্টক ${maxStock} ${
-                isWeight ? 'kg' : 'pcs'
-              } এর বেশি নয়।`
+              `"${item.part.part_name || 'Item'}"-এর স্টক ${formatQty(maxStock)} এর বেশি নয়।`
             );
             return item;
           }
@@ -689,20 +1181,31 @@ export default function PosBilling() {
       prev.map((item) => {
         if (item.part.id !== partId || item.unitLabel !== unitLabel) return item;
         const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
-        if (parsed > maxStock) {
-          setError(
-            `"${item.part.part_name || 'Item'}"-এর স্টক ${maxStock} এর বেশি নয়।`
+        const otherBaseUsed = prev.reduce((sum, x) => {
+          if (x.part.id === partId && x.unitLabel === unitLabel) return sum;
+          if (x.part.id !== partId) return sum;
+          return (
+            sum +
+            (x.isPack
+              ? Number(x.qty || 0) * Number(x.packSize || 1)
+              : Number(x.qty || 0))
           );
-          return {
-            ...item,
-            qty: maxStock,
-            lineTotal: Number((item.unitPrice * maxStock).toFixed(2)),
-          };
+        }, 0);
+        const availForRow = Math.max(0, maxStock - otherBaseUsed);
+        const maxRowQty = item.isPack
+          ? Math.max(0, Math.floor(availForRow / Number(item.packSize || 1)))
+          : availForRow;
+
+        const safeQty = Math.min(parsed, maxRowQty);
+        if (parsed > maxRowQty) {
+          setError(
+            `"${item.part.part_name || 'Item'}"-এর স্টক ${formatQty(maxStock)} এর বেশি নয়।`
+          );
         }
         return {
           ...item,
-          qty: parsed,
-          lineTotal: Number((item.unitPrice * parsed).toFixed(2)),
+          qty: safeQty,
+          lineTotal: Number((item.unitPrice * safeQty).toFixed(2)),
         };
       })
     );
@@ -719,6 +1222,10 @@ export default function PosBilling() {
   );
   const totalMinAllowed = cart.reduce((sum, item) => {
     const qtyNum = Math.max(0.001, Number(item.qty) || 0);
+    if (item.isPack) {
+      // Pre-configured pack price is owner-approved bulk pricing
+      return sum + Number(item.unitPrice || 0) * qtyNum;
+    }
     return sum + getMinUnitPrice(item.part, customerType) * qtyNum;
   }, 0);
 
@@ -902,12 +1409,15 @@ export default function PosBilling() {
       const qtyNum = isWeight
         ? Math.max(0.001, parseFloat(item.qty) || 0.001)
         : Math.max(1, parseInt(item.qty, 10) || 1);
-      const maxStock = Number(item.part.current_stock ?? item.part.stock_qty ?? 0);
-      const safeQty = maxStock > 0 ? Math.min(qtyNum, maxStock) : qtyNum;
+      const baseQty = item.isPack
+        ? Number((qtyNum * Number(item.packSize || 1)).toFixed(3))
+        : qtyNum;
+      const lineTotal = Number((Number(item.unitPrice || 0) * qtyNum).toFixed(2));
       return {
         ...item,
-        qty: safeQty,
-        lineTotal: Number((Number(item.unitPrice || 0) * safeQty).toFixed(2)),
+        qty: qtyNum,
+        baseQty,
+        lineTotal,
       };
     });
 
@@ -980,20 +1490,29 @@ export default function PosBilling() {
         .single();
       if (billError) throw billError;
 
-      const itemsPayload = normalizedCart.map((item) => ({
-        shop_id: shopId,
-        bill_id: billRow.id,
-        part_id: item.part.id,
-        part_name: item.part.part_name,
-        sku:
-          item.part.sku ||
-          item.part.part_number ||
-          item.part.barcode ||
-          String(item.part.id),
-        qty: item.qty,
-        unit_price: item.unitPrice,
-        line_total: item.lineTotal,
-      }));
+      const itemsPayload = normalizedCart.map((item) => {
+        const baseName = item.part.part_name || item.part.name || 'Item';
+        const displayName = item.isPack
+          ? `${baseName} (${formatQty(item.qty)} ${item.packUnit} = ${formatQty(item.baseQty)} ${item.baseUnit || 'pcs'})`
+          : baseName;
+        const unitPriceForBase = item.isPack
+          ? Number((item.lineTotal / Math.max(0.001, item.baseQty)).toFixed(2))
+          : item.unitPrice;
+        return {
+          shop_id: shopId,
+          bill_id: billRow.id,
+          part_id: item.part.id,
+          part_name: displayName,
+          sku:
+            item.part.sku ||
+            item.part.part_number ||
+            item.part.barcode ||
+            String(item.part.id),
+          qty: item.baseQty,
+          unit_price: unitPriceForBase,
+          line_total: item.lineTotal,
+        };
+      });
 
       const { error: itemsError } = await supabase
         .from('bill_items')
@@ -1003,7 +1522,7 @@ export default function PosBilling() {
       for (const item of normalizedCart) {
         const { error: stockErr } = await supabase.rpc('deduct_part_stock', {
           p_part_id: item.part.id,
-          p_qty: item.qty,
+          p_qty: item.baseQty,
         });
         if (stockErr) throw stockErr;
       }
@@ -1130,17 +1649,37 @@ export default function PosBilling() {
     }
   };
 
-  const filteredParts = parts.filter((item) => {
+  const uniqueCategories = useMemo(() => {
+    const set = new Set();
+    parts.forEach((p) => {
+      const cat = String(p.category || '').trim();
+      if (cat && cat.toLowerCase() !== 'general') set.add(cat);
+    });
+    return ['ALL', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [parts]);
+
+  const filteredParts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (item.part_name || '').toLowerCase().includes(q) ||
-      (item.part_number || '').toLowerCase().includes(q) ||
-      (item.barcode || '').toLowerCase().includes(q) ||
-      (item.bike_model || '').toLowerCase().includes(q) ||
-      (item.brand || '').toLowerCase().includes(q)
-    );
-  });
+    return parts.filter((item) => {
+      if (
+        selectedCategory !== 'ALL' &&
+        String(item.category || '').trim().toLowerCase() !==
+          selectedCategory.toLowerCase()
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (item.part_name || '').toLowerCase().includes(q) ||
+        (item.name || '').toLowerCase().includes(q) ||
+        (item.part_number || '').toLowerCase().includes(q) ||
+        (item.barcode || '').toLowerCase().includes(q) ||
+        (item.bike_model || '').toLowerCase().includes(q) ||
+        (item.brand || '').toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [parts, search, selectedCategory]);
 
   const pendingOrdersCount = customerOrders.filter(
     (o) => (o.status || 'pending') === 'pending'
@@ -1154,51 +1693,53 @@ export default function PosBilling() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm">
+      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 px-4 py-2.5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ClipboardList className="h-5 w-5 text-emerald-700" />
-            <h2 className="text-sm font-bold text-emerald-950 sm:text-base">
-              ক্যাটালগ থেকে আসা অর্ডার ({pendingOrdersCount} পেন্ডিং)
+            <ClipboardList className="h-4 w-4 text-emerald-700" />
+            <h2 className="text-xs font-bold text-emerald-950 sm:text-sm">
+              ক্যাটালগ অর্ডার ({pendingOrdersCount} পেন্ডিং)
             </h2>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5 text-[11px] font-bold">
-              {[
-                ['pending', 'পেন্ডিং'],
-                ['completed', 'সম্পন্ন'],
-                ['cancelled', 'বাতিল'],
-                ['all', 'সব'],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setOrderFilter(key)}
-                  className={`rounded-md px-2 py-1 ${
-                    orderFilter === key
-                      ? 'bg-emerald-700 text-white'
-                      : 'text-emerald-900 hover:bg-emerald-50'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showOrdersPanel && (
+              <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5 text-[11px] font-bold">
+                {[
+                  ['pending', 'পেন্ডিং'],
+                  ['completed', 'সম্পন্ন'],
+                  ['cancelled', 'বাতিল'],
+                  ['all', 'সব'],
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setOrderFilter(key)}
+                    className={`rounded-md px-2 py-1 ${
+                      orderFilter === key
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-emerald-900 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               onClick={loadCustomerOrders}
               disabled={loadingOrders}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${loadingOrders ? 'animate-spin' : ''}`}
+                className={`h-3 w-3 ${loadingOrders ? 'animate-spin' : ''}`}
               />
               রিফ্রেশ
             </button>
             <button
               type="button"
               onClick={() => setShowOrdersPanel((p) => !p)}
-              className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-800"
             >
               {showOrdersPanel ? 'লুকান' : 'দেখুন'}
             </button>
@@ -1349,16 +1890,16 @@ export default function PosBilling() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-7">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="space-y-3.5 lg:col-span-7">
           {message && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>{message}</span>
             </div>
           )}
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-medium text-rose-800">
               {error}
             </div>
           )}
@@ -1415,11 +1956,33 @@ export default function PosBilling() {
                   <ImageIcon className="h-3.5 w-3.5" />
                   {sharingType === 'image' ? 'ছবি হচ্ছে...' : 'বিলের ছবি (PNG)'}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    printBillReceipt(lastCreatedBill, shopBrandPayload, '58mm')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print (58mm)
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    printBillReceipt(lastCreatedBill, shopBrandPayload, '80mm')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-50"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print (80mm)
+                </button>
               </div>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
             <h2 className="text-base font-bold text-slate-900">
               {labels.selectTitle}
               {shopFeatures.enableMechanicRate
@@ -1517,7 +2080,26 @@ export default function PosBilling() {
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          {uniqueCategories.length > 1 && (
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {uniqueCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`shrink-0 rounded-full border px-3 py-1 text-xs font-bold transition ${
+                    selectedCategory === cat
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {cat === 'ALL' ? 'সব' : cat}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
             {loadingParts ? (
               <p className="py-8 text-center text-sm text-slate-500">
                 লোড হচ্ছে...
@@ -1527,42 +2109,64 @@ export default function PosBilling() {
                 {labels.emptyList}
               </p>
             ) : shopFeatures.fastSelection ? (
-              <div className="grid max-h-[480px] grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2">
+              <div className="grid max-h-[520px] grid-cols-2 gap-2.5 overflow-y-auto">
                 {filteredParts.map((part) => {
                   const rate = getUnitPrice(part, customerType);
                   const stock = Number(part.current_stock ?? part.stock_qty ?? 0);
                   const outOfStock = stock <= 0;
                   const isWeightItem =
                     shopFeatures.enableWeightBilling && part.unit_type === 'weight';
+                  const packMeta = shopFeatures.enablePackBilling
+                    ? getPackMeta(part, rate)
+                    : null;
 
                   return (
-                    <button
+                    <div
                       key={part.id}
-                      type="button"
-                      disabled={outOfStock}
-                      onClick={() => handleSelectPart(part)}
-                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left transition hover:border-blue-500 hover:bg-blue-50/40 disabled:opacity-50"
+                      className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 transition hover:border-blue-400"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-lg font-extrabold leading-snug text-slate-900 sm:text-xl">
-                          {part.part_name || part.name}
-                        </span>
-                        {isWeightItem && (
-                          <span className="shrink-0 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                            kg
+                      <button
+                        type="button"
+                        disabled={outOfStock}
+                        onClick={() => handleSelectPart(part)}
+                        className="flex flex-1 flex-col justify-between text-left disabled:opacity-50"
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="text-base font-extrabold leading-snug text-slate-900 sm:text-lg">
+                            {part.part_name || part.name}
                           </span>
-                        )}
-                      </div>
-                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
-                        <span className="text-xs font-semibold text-slate-600">
-                          স্টক: {stock} {isWeightItem ? 'kg' : 'pcs'}
-                        </span>
-                        <span className="text-sm font-extrabold text-blue-700">
-                          ₹{rate}
-                          {isWeightItem ? '/kg' : ''}
-                        </span>
-                      </div>
-                    </button>
+                          {isWeightItem && (
+                            <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              kg
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-slate-200/70 pt-2">
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            স্টক: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}
+                          </span>
+                          <span className="text-sm font-extrabold text-blue-700">
+                            ₹{rate}
+                            {isWeightItem ? '/kg' : ''}
+                          </span>
+                        </div>
+                      </button>
+
+                      {packMeta && (
+                        <button
+                          type="button"
+                          disabled={stock < packMeta.packSize}
+                          onClick={() => addPackToCart(part)}
+                          className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-40"
+                        >
+                          <Package className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            +1 {packMeta.packUnit} ({formatQty(packMeta.packSize)}) ₹
+                            {packMeta.packPrice}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1574,13 +2178,16 @@ export default function PosBilling() {
                   const outOfStock = stock <= 0;
                   const isWeightItem =
                     shopFeatures.enableWeightBilling && part.unit_type === 'weight';
+                  const packMeta = shopFeatures.enablePackBilling
+                    ? getPackMeta(part, rate)
+                    : null;
 
                   return (
                     <div
                       key={part.id}
-                      className="flex items-center justify-between gap-3 py-2.5"
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-semibold text-slate-900">
                             {part.part_name || part.name}
@@ -1597,15 +2204,26 @@ export default function PosBilling() {
                           )}
                         </div>
                         <p className="text-xs text-slate-500">
-                          Code: {part.part_number || part.sku || '-'} • Stock: {stock}{' '}
-                          {isWeightItem ? 'kg' : 'pcs'}
+                          Code: {part.part_number || part.sku || '-'} • Stock:{' '}
+                          {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-sm font-bold text-slate-900">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mr-1 text-sm font-bold text-slate-900">
                           ₹{rate}
                           {isWeightItem ? '/kg' : ''}
                         </span>
+                        {packMeta && (
+                          <button
+                            type="button"
+                            disabled={stock < packMeta.packSize}
+                            onClick={() => addPackToCart(part)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-40"
+                          >
+                            <Package className="h-3 w-3" />
+                            1 {packMeta.packUnit} (₹{packMeta.packPrice})
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={outOfStock}
@@ -1641,7 +2259,7 @@ export default function PosBilling() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Contact className="h-3.5 w-3.5" />
-              কন্টাক্ট থেকে বাছুন
+              কন্টাক্ট
             </button>
           </div>
 
@@ -1653,23 +2271,38 @@ export default function PosBilling() {
             <div className="max-h-64 space-y-2 overflow-y-auto">
               {cart.map((item) => {
                 const isWeight = item.unitLabel === 'kg';
+                const unitDisplay = item.isPack
+                  ? item.packUnit
+                  : isWeight
+                    ? 'kg'
+                    : 'pcs';
                 const maxStock = Math.max(
                   isWeight ? 0.001 : 1,
                   Number(item.part.current_stock ?? item.part.stock_qty ?? 1)
                 );
+                const maxRowVal = item.isPack
+                  ? Math.max(1, Math.floor(maxStock / Number(item.packSize || 1)))
+                  : maxStock;
+
                 return (
                   <div
                     key={`${item.part.id}-${item.unitLabel || 'pcs'}`}
                     className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         <span className="truncate text-xs font-bold text-slate-900">
                           {item.part.part_name || item.part.name}
                         </span>
                         {isWeight && (
                           <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-900">
                             kg
+                          </span>
+                        )}
+                        {item.isPack && (
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                            {item.packUnit} ({formatQty(item.packSize)}{' '}
+                            {item.baseUnit || 'pcs'})
                           </span>
                         )}
                         {shopFeatures.enableRackLocation && item.part.rack_location && (
@@ -1679,9 +2312,8 @@ export default function PosBilling() {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-600">
-                        ₹{item.unitPrice}
-                        {isWeight ? '/kg' : ''} × {item.qty || 0}{' '}
-                        {isWeight ? 'kg' : 'pcs'} ={' '}
+                        ₹{item.unitPrice}/{unitDisplay} × {item.qty || 0}{' '}
+                        {unitDisplay} ={' '}
                         <strong className="text-slate-900">₹{item.lineTotal}</strong>
                       </p>
                     </div>
@@ -1701,7 +2333,7 @@ export default function PosBilling() {
                         inputMode={isWeight ? 'decimal' : 'numeric'}
                         step={isWeight ? '0.001' : '1'}
                         min={isWeight ? '0.001' : '1'}
-                        max={maxStock}
+                        max={maxRowVal}
                         value={item.qty}
                         onChange={(e) =>
                           setCartQty(
@@ -2022,7 +2654,7 @@ export default function PosBilling() {
       </div>
 
       {weightTargetPart && (
-        <WeightPriceModal
+        <TwoWayWeightPriceModal
           part={weightTargetPart}
           ratePerKg={getUnitPrice(weightTargetPart, customerType)}
           onClose={() => setWeightTargetPart(null)}
