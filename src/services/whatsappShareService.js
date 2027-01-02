@@ -6,25 +6,119 @@ export const SHOP_BRAND = {
   ownerPhone: '',
 };
 
-function toAsciiSafe(str, fallback = 'Item') {
-  if (!str) return fallback;
-  const s = String(str).trim();
-  // If text contains mostly non-ASCII (e.g. Bengali), preserve ascii parts or fallback
-  const asciiOnly = s.replace(/[^\x20-\x7E]/g, '').trim();
-  return asciiOnly.length >= 2 ? asciiOnly : fallback;
+const BENGALI_WORD_DICT = {
+  'চক্রবর্তী': 'Chakraborty',
+  'বাইক': 'Bike',
+  'পার্টস': 'Parts',
+  'দোকান': 'Store',
+  'খাতা': 'Khata',
+  'কলম': 'Pen',
+  'পেন': 'Pen',
+  'বই': 'Book',
+  'চাল': 'Rice',
+  'ডাল': 'Dal',
+  'তেল': 'Oil',
+  'আলু': 'Potato',
+  'ডিম': 'Egg',
+  'পেঁয়াজ': 'Onion',
+  'পেয়াজ': 'Onion',
+  'চিনি': 'Sugar',
+  'লবণ': 'Salt',
+  'নুন': 'Salt',
+  'মুড়ি': 'Muri',
+  'সাবান': 'Soap',
+  'মবিল': 'Mobil',
+  'মোবিল': 'Mobil',
+  'ক্লাচ': 'Clutch',
+  'ব্রেক': 'Brake',
+  'টায়ার': 'Tyre',
+  'টিউব': 'Tube',
+  'স্পেয়ার': 'Spare',
+  'সুপর্ণা': 'Suparna',
+  'কর্নার': 'Corner',
+};
+
+const BENGALI_CHAR_MAP = {
+  'অ': 'O', 'আ': 'A', 'ই': 'I', 'ঈ': 'Ee', 'উ': 'U', 'ঊ': 'Oo', 'ঋ': 'Ri',
+  'এ': 'E', 'ঐ': 'Oi', 'ও': 'O', 'ঔ': 'Ou',
+  'ক': 'k', 'খ': 'kh', 'গ': 'g', 'ঘ': 'gh', 'ঙ': 'ng',
+  'চ': 'ch', 'ছ': 'chh', 'জ': 'j', 'ঝ': 'jh', 'ঞ': 'n',
+  'ট': 't', 'ঠ': 'th', 'ড': 'd', 'ঢ': 'dh', 'ণ': 'n',
+  'ত': 't', 'থ': 'th', 'দ': 'd', 'ধ': 'dh', 'ন': 'n',
+  'প': 'p', 'ফ': 'ph', 'ব': 'b', 'ভ': 'bh', 'ম': 'm',
+  'য': 'j', 'র': 'r', 'ল': 'l', 'শ': 'sh', 'ষ': 'sh', 'স': 's', 'হ': 'h',
+  'ড়': 'r', 'ঢ়': 'rh', 'য়': 'y', 'ৎ': 't',
+  'ং': 'ng', 'ঃ': 'h', 'ঁ': '', '্': '',
+  'া': 'a', 'ি': 'i', 'ী': 'ee', 'ু': 'u', 'ূ': 'oo', 'ৃ': 'ri',
+  'ে': 'e', 'ৈ': 'oi', 'ো': 'o', 'ৌ': 'ou',
+  '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9',
+};
+
+export function transliterateToAscii(rawText, fallback = 'Item') {
+  if (!rawText) return fallback;
+  let str = String(rawText).trim();
+
+  // Replace common Bengali retail words first
+  for (const [bn, en] of Object.entries(BENGALI_WORD_DICT)) {
+    str = str.split(bn).join(en);
+  }
+
+  // If already pure ASCII, return clean
+  if (/^[\x20-\x7E]*$/.test(str)) return str;
+
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (BENGALI_CHAR_MAP[ch] !== undefined) {
+      out += BENGALI_CHAR_MAP[ch];
+    } else if (ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) <= 126) {
+      out += ch;
+    }
+  }
+
+  const cleaned = out.replace(/\s+/g, ' ').trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function slugToTitle(slug) {
+  if (!slug) return '';
+  return String(slug)
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .split(' ')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
 }
 
 function resolveShopBrand(shopOrBrand = {}) {
   const src = shopOrBrand?.shop || shopOrBrand || {};
-  const name = src.name || src.shop_name || src.shopName || SHOP_BRAND.name;
-  const englishName =
-    src.englishName ||
-    src.english_name ||
-    toAsciiSafe(name, 'STORE').toUpperCase();
+  const rawName = src.name || src.shop_name || src.shopName || SHOP_BRAND.name;
+
+  let englishName = src.englishName || src.english_name || '';
+
+  // ১. slug দিয়ে ইংরেজি নাম তৈরি (যেমন: chakraborty-bike-parts -> Chakraborty Bike Parts)
+  if (!englishName && src.slug) {
+    englishName = slugToTitle(src.slug);
+  }
+
+  // ২. যদি slug না থাকে, তবে বাংলা নামকে ফোনেটিক রূপান্তর
+  if (!englishName || englishName.toLowerCase() === 'shop' || englishName.toLowerCase() === 'store') {
+    const converted = transliterateToAscii(rawName, '');
+    if (converted && converted.toLowerCase() !== 'store' && converted.toLowerCase() !== 'item') {
+      englishName = converted;
+    }
+  }
+
+  if (!englishName) englishName = 'RETAIL STORE';
+
   const ownerPhone =
     src.ownerPhone || src.phone || src.owner_phone || SHOP_BRAND.ownerPhone;
 
-  return { name, englishName, ownerPhone };
+  return {
+    name: rawName,
+    englishName: englishName.toUpperCase(),
+    ownerPhone,
+  };
 }
 
 export function toWhatsAppPhone(rawPhone) {
@@ -123,7 +217,7 @@ export function openWhatsAppText(phone, message) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-// ১০০% ইংরেজি এবং ASCII-সেফ PDF (কোনো ফন্ট ভাঙবে না)
+// বিলের জন্য ১০০% নিরাপদ ইংরেজি PDF
 export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   const brand = resolveShopBrand(shopOrBrand || bill.shop || bill.brand);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
@@ -134,7 +228,7 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   doc.rect(0, 0, 595, 96, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(18);
-  doc.text(toAsciiSafe(brand.englishName, 'RETAIL STORE'), margin, 38);
+  doc.text(brand.englishName, margin, 38);
   doc.setFontSize(11);
   doc.text(
     brand.ownerPhone ? `Helpline: ${brand.ownerPhone}` : 'Customer Invoice',
@@ -159,7 +253,7 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   );
 
   y += 20;
-  const custNameSafe = toAsciiSafe(bill.customerName, 'Walk-in Customer');
+  const custNameSafe = transliterateToAscii(bill.customerName, 'Walk-in Customer');
   doc.text(`Customer: ${custNameSafe}`, margin, y);
   doc.text(`Phone: ${bill.customerPhone || '-'}`, 310, y);
 
@@ -179,7 +273,7 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
 
   for (const it of bill.items || []) {
     const rawName = it.part_name || it.name || `Item #${it.sku || it.part_id || ''}`;
-    const name = toAsciiSafe(rawName, `Item #${it.sku || '1'}`).slice(0, 44);
+    const name = transliterateToAscii(rawName, `Item #${it.sku || '1'}`).slice(0, 44);
     const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
     const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
     const total = Number(it.line_total ?? qty * rate) || 0;
@@ -207,18 +301,19 @@ export function createBrandedBillPdfBlob(bill = {}, shopOrBrand = null) {
   return doc.output('blob');
 }
 
-// ডিউ লেজারের জন্য পরিষ্কার ইংরেজি স্টেটমেন্ট PDF
+// ডিউ লেজারের সম্পূর্ণ আইটেম সহ ইংরেজি PDF স্টেটমেন্ট
 export function createCustomerDuePdfBlob(customer = {}, shopOrBrand = null) {
   const brand = resolveShopBrand(shopOrBrand || customer.shop || customer.brand);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const margin = 40;
   let y = 50;
 
+  // Header Banner
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, 595, 96, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(18);
-  doc.text(toAsciiSafe(brand.englishName, 'RETAIL STORE'), margin, 38);
+  doc.text(brand.englishName, margin, 38);
   doc.setFontSize(11);
   doc.text(
     brand.ownerPhone ? `Helpline: ${brand.ownerPhone}` : 'Due Account Statement',
@@ -226,49 +321,90 @@ export function createCustomerDuePdfBlob(customer = {}, shopOrBrand = null) {
     60
   );
   doc.setFontSize(10);
-  doc.text('Customer Due Ledger / Outstanding Balance', margin, 78);
+  doc.text('Customer Due Ledger / Itemized Statement', margin, 78);
 
+  // Customer Summary Box
   doc.setTextColor(15, 23, 42);
   y = 126;
   doc.setFontSize(11);
-  doc.text(`Customer: ${toAsciiSafe(customer.customerName, 'Customer')}`, margin, y);
-  doc.text(`Phone: ${customer.customerPhone || '-'}`, 310, y);
+  const custNameSafe = transliterateToAscii(customer.customerName, 'Customer');
+  doc.text(`Customer: ${custNameSafe}`, margin, y);
+  doc.text(`Phone: ${customer.customerPhone || '-'}`, 320, y);
 
   y += 20;
   doc.text(`Total Purchase: Rs. ${formatNum(customer.totalPurchase)}`, margin, y);
   doc.text(`Total Paid: Rs. ${formatNum(customer.totalPaid)}`, 220, y);
   doc.setFont('helvetica', 'bold');
+  doc.setTextColor(190, 18, 60);
   doc.text(`Net Outstanding Due: Rs. ${formatNum(customer.totalDue)}`, 380, y);
   doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
 
   y += 24;
   doc.setDrawColor(203, 213, 225);
   doc.line(margin, y, 555, y);
-  y += 18;
-
-  doc.setFontSize(10);
-  doc.text('Date', margin, y);
-  doc.text('Bill #', 140, y);
-  doc.text('Total', 280, y);
-  doc.text('Paid', 370, y);
-  doc.text('Due Balance', 470, y);
-  y += 10;
-  doc.line(margin, y, 555, y);
-  y += 18;
+  y += 16;
 
   const entries = customer.entries || [];
   for (const b of entries) {
-    const dStr = b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN') : '-';
-    doc.text(dStr, margin, y);
-    doc.text(String(b.billNumber || '-').slice(0, 20), 140, y);
-    doc.text(formatNum(b.totalAmount), 280, y);
-    doc.text(formatNum(b.paidAmount), 370, y);
-    doc.text(formatNum(b.dueAmount), 470, y);
-    y += 18;
-    if (y > 720) {
+    if (y > 700) {
       doc.addPage();
       y = 50;
     }
+
+    const dStr = b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN') : '-';
+    
+    // Bill Header bar
+    doc.setFillColor(241, 245, 249);
+    doc.roundedRect(margin, y - 10, 515, 22, 4, 4, 'F');
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Bill: ${b.billNumber || '-'}`, margin + 8, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Date: ${dStr}`, margin + 140, y + 4);
+    doc.text(`Bill: Rs. ${formatNum(b.totalAmount)}`, margin + 250, y + 4);
+    doc.text(`Paid: Rs. ${formatNum(b.paidAmount)}`, margin + 350, y + 4);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(190, 18, 60);
+    doc.text(`Due: Rs. ${formatNum(b.dueAmount)}`, margin + 440, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+
+    y += 22;
+
+    // Itemized lines under this bill
+    const items = Array.isArray(b.items) && b.items.length > 0 ? b.items : [];
+    if (items.length > 0) {
+      for (const it of items) {
+        if (y > 740) {
+          doc.addPage();
+          y = 50;
+        }
+        const rawItemName = it.part_name || it.name || `Item #${it.part_id || ''}`;
+        const itemName = transliterateToAscii(rawItemName, 'Product');
+        const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
+        const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
+        const total = Number(it.line_total ?? qty * rate) || 0;
+
+        doc.setFontSize(9);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`• ${itemName.slice(0, 38)}`, margin + 16, y);
+        doc.text(`${formatNum(qty)} pcs/kg  x  Rs. ${formatNum(rate)}`, margin + 280, y);
+        doc.setFont('helvetica', 'bold');
+        doc.text(`=  Rs. ${formatNum(total)}`, margin + 440, y);
+        doc.setFont('helvetica', 'normal');
+        y += 14;
+      }
+    } else if (b.itemsSummary && b.itemsSummary !== '-') {
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      const safeSummary = transliterateToAscii(b.itemsSummary, '');
+      doc.text(`• ${safeSummary.slice(0, 75)}`, margin + 16, y);
+      y += 14;
+    }
+
+    doc.setTextColor(15, 23, 42);
+    y += 8;
   }
 
   return doc.output('blob');
@@ -279,8 +415,14 @@ export function createCustomerDueImageBlob(customer = {}, shopOrBrand = null) {
   const brand = resolveShopBrand(shopOrBrand || customer.shop || customer.brand);
   const width = 800;
   const entries = customer.entries || [];
-  const height = Math.max(500, 280 + entries.length * 40);
+  
+  // ক্যালকুলেট হাইট যাতে সব আইটেম ধরে
+  let totalItemLines = 0;
+  entries.forEach((b) => {
+    totalItemLines += (b.items?.length || 1);
+  });
 
+  const height = Math.max(500, 260 + entries.length * 40 + totalItemLines * 26);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -300,47 +442,54 @@ export function createCustomerDueImageBlob(customer = {}, shopOrBrand = null) {
 
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 18px sans-serif';
-  ctx.fillText(`কাস্টমার: ${customer.customerName || '-'}`, 36, 150);
+  ctx.fillText(`কাস্টমার: ${customer.customerName || '-'}`, 36, 146);
   ctx.font = '16px sans-serif';
-  ctx.fillText(`ফোন: ${customer.customerPhone || '-'}`, 480, 150);
+  ctx.fillText(`ফোন: ${customer.customerPhone || '-'}`, 480, 146);
 
   ctx.font = '15px sans-serif';
-  ctx.fillText(`মোট কেনা: ₹${formatNum(customer.totalPurchase)}`, 36, 180);
-  ctx.fillText(`মোট জমা: ₹${formatNum(customer.totalPaid)}`, 260, 180);
+  ctx.fillText(`মোট কেনা: ₹${formatNum(customer.totalPurchase)}`, 36, 175);
+  ctx.fillText(`মোট জমা: ₹${formatNum(customer.totalPaid)}`, 260, 175);
   ctx.fillStyle = '#be123c';
   ctx.font = 'bold 16px sans-serif';
-  ctx.fillText(`বাকি (Due): ₹${formatNum(customer.totalDue)}`, 480, 180);
+  ctx.fillText(`বাকি (Due): ₹${formatNum(customer.totalDue)}`, 480, 175);
 
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(36, 204);
-  ctx.lineTo(width - 36, 204);
+  ctx.moveTo(36, 196);
+  ctx.lineTo(width - 36, 196);
   ctx.stroke();
 
-  let y = 236;
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('তারিখ', 36, y);
-  ctx.fillText('বিল নং', 170, y);
-  ctx.fillText('মোট', 390, y);
-  ctx.fillText('জমা', 520, y);
-  ctx.fillText('বাকি', 670, y);
-  y += 28;
-
-  ctx.font = '15px sans-serif';
+  let y = 226;
   for (const b of entries) {
     const dStr = b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN') : '-';
-    ctx.fillStyle = '#475569';
-    ctx.fillText(dStr, 36, y);
-    ctx.fillText(String(b.billNumber || '-').slice(0, 18), 170, y);
-    ctx.fillText(`₹${formatNum(b.totalAmount)}`, 390, y);
-    ctx.fillText(`₹${formatNum(b.paidAmount)}`, 520, y);
+    
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(36, y - 18, width - 72, 28);
+    
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`বিল: ${b.billNumber || '-'} (${dStr})`, 46, y);
+    ctx.font = '14px sans-serif';
+    ctx.fillText(`মোট: ₹${formatNum(b.totalAmount)}  |  জমা: ₹${formatNum(b.paidAmount)}`, 280, y);
     ctx.fillStyle = '#be123c';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(`₹${formatNum(b.dueAmount)}`, 670, y);
-    ctx.font = '15px sans-serif';
-    y += 34;
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(`বাকি: ₹${formatNum(b.dueAmount)}`, 620, y);
+    y += 24;
+
+    const items = b.items || [];
+    if (items.length > 0) {
+      ctx.font = '13px sans-serif';
+      for (const it of items) {
+        ctx.fillStyle = '#475569';
+        ctx.fillText(`• ${it.part_name || 'Item'}`, 56, y);
+        ctx.fillText(`${formatNum(it.qty)} pcs/kg  x  ₹${formatNum(it.unit_price)}`, 420, y);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(`= ₹${formatNum(it.line_total)}`, 620, y);
+        y += 22;
+      }
+    }
+    y += 12;
   }
 
   return new Promise((resolve) => {
@@ -489,16 +638,12 @@ export async function shareFileOrFallback({
         });
         return { ok: true, mode: 'file-share' };
       } catch (err) {
-        if (err?.name === 'AbortError') {
-          return { ok: false, mode: 'cancelled' };
-        }
+        if (err?.name === 'AbortError') return { ok: false, mode: 'cancelled' };
         try {
           await navigator.share({ files: [file] });
           return { ok: true, mode: 'file-share-only' };
         } catch (err2) {
-          if (err2?.name === 'AbortError') {
-            return { ok: false, mode: 'cancelled' };
-          }
+          if (err2?.name === 'AbortError') return { ok: false, mode: 'cancelled' };
         }
       }
     }
