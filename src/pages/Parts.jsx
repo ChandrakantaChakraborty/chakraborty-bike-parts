@@ -667,6 +667,10 @@ export default function Parts() {
 
     const packMeta = packMetaByPartId[transferPart.id];
     const isPackMode = transferUnitMode === 'pack' && Boolean(packMeta);
+    if ((isPackMode || transferPart.unitType !== 'weight') && !Number.isInteger(rawNum)) {
+  setError('পিস বা প্যাক সংখ্যা পূর্ণসংখ্যা হতে হবে (যেমন: 1, 2, 4)।');
+  return;
+}
     const moveQty = isPackMode
       ? Number((rawNum * packMeta.packSize).toFixed(3))
       : Number(rawNum.toFixed(3));
@@ -1111,6 +1115,10 @@ export default function Parts() {
     const packMeta = packMetaByPartId[item.partId];
     const isPackMode =
       wishlistUnitModeMap[item.orderId] === 'pack' && Boolean(packMeta);
+    if ((isPackMode || item.unitType !== 'weight') && !Number.isInteger(rawQty)) {
+  setError('পিস বা প্যাক সংখ্যা পূর্ণসংখ্যা হতে হবে (যেমন: 1, 2, 5)।');
+  return;
+}
     const qty = isPackMode
       ? Number((rawQty * packMeta.packSize).toFixed(3))
       : rawQty;
@@ -1164,6 +1172,10 @@ export default function Parts() {
     const packMeta = packMetaByPartId[part.id];
     const isPackMode =
       orderUnitModeMap[part.id] === 'pack' && Boolean(packMeta);
+    if ((isPackMode || part.unitType !== 'weight') && !Number.isInteger(rawQty)) {
+  setError('পিস বা প্যাক সংখ্যা পূর্ণসংখ্যা হতে হবে (যেমন: 1, 2, 5)।');
+  return;
+}
     const qty = isPackMode
       ? Number((rawQty * packMeta.packSize).toFixed(3))
       : rawQty;
@@ -1221,6 +1233,10 @@ export default function Parts() {
     const packMeta = packMetaByPartId[orderItem.partId];
     const isPackMode =
       receiveUnitModeMap[orderItem.orderId] === 'pack' && Boolean(packMeta);
+    if ((isPackMode || orderItem.unitType !== 'weight') && !Number.isInteger(rawArrived)) {
+  setError('পিস বা প্যাক সংখ্যা পূর্ণসংখ্যা হতে হবে (যেমন: 1, 2, 5)।');
+  return;
+}
     const arrivedNow = isPackMode
       ? Number((rawArrived * packMeta.packSize).toFixed(3))
       : rawArrived;
