@@ -14,7 +14,7 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router-dom';
-import { Lock, ShieldCheck, X } from 'lucide-react';
+import { Lock, ShieldCheck, X, FileText, Image as ImageIcon, Printer, MessageCircle } from 'lucide-react';
 import { supabase } from './config/supabase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
@@ -39,6 +39,9 @@ import {
 import {
   buildCustomerDueTextMessage,
   openWhatsAppText,
+  createCustomerDuePdfBlob,
+  createCustomerDueImageBlob,
+  shareFileOrFallback,
 } from './services/whatsappShareService';
 
 const SENSITIVE_PATHS = new Set(['/inventory', '/logs', '/ai']);
@@ -47,7 +50,7 @@ function getInventoryTitle(businessType) {
   switch (businessType) {
     case 'grocery':
     case 'stationery':
-      return 'Inventory';
+      return 'Stock';
     default:
       return 'Spare Parts';
   }
@@ -59,17 +62,6 @@ function isPublicPath(pathname) {
     pathname.startsWith('/catalog/') ||
     pathname === '/register-shop' ||
     pathname === '/find-shop-links'
-  );
-}
-
-function isOwnerOrSuperAdmin(profile, isOwner) {
-  const role = String(profile?.role || '').trim().toLowerCase();
-  return (
-    Boolean(isOwner) ||
-    role === 'owner' ||
-    role === 'super_admin' ||
-    role === 'superadmin' ||
-    role === 'admin'
   );
 }
 
@@ -94,11 +86,9 @@ export function useRouteSecurity() {
 
 function AuditLockProvider({ children }) {
   const [auditLocked, setAuditLockedState] = useState(false);
-
   const setAuditLocked = useCallback((locked) => {
     setAuditLockedState(Boolean(locked));
   }, []);
-
   return (
     <AuditLockContext.Provider value={{ auditLocked, setAuditLocked }}>
       {children}
@@ -108,24 +98,17 @@ function AuditLockProvider({ children }) {
 
 function AuditLockedRoute({ children }) {
   const { auditLocked } = useAuditLock();
-  const { profile, isOwner } = useAuth();
+  const { isOwner, isManager, isPlatformAdmin } = useAuth();
   const location = useLocation();
-
-  const isPrivileged = isOwnerOrSuperAdmin(profile, isOwner);
+  const isPrivileged = isOwner || isManager || isPlatformAdmin;
 
   if (isPrivileged && auditLocked && location.pathname !== '/blind-audit') {
     return <Navigate to="/blind-audit" replace />;
   }
-
   return children;
 }
 
-function RoutePasswordModal({
-  open,
-  targetPath,
-  onCancel,
-  onVerified,
-}) {
+function RoutePasswordModal({ open, targetPath, onCancel, onVerified }) {
   const { profile, businessType, shop } = useAuth();
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -192,11 +175,11 @@ function RoutePasswordModal({
             <ShieldCheck className="h-5 w-5 text-blue-600" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                এই সেকশনে প্রবেশ করতে Owner / Superadmin পাসওয়ার্ড দিন
+                এই সেকশনে প্রবেশ করতে Owner পাসওয়ার্ড দিন
               </h3>
               <p className="text-xs text-slate-500">
-                সেকশন: <strong>{sectionNames[targetPath] || targetPath}</strong>{' '}
-                • {profile?.full_name || profile?.email}
+                সেকশন: <strong>{sectionNames[targetPath] || targetPath}</strong> •{' '}
+                {profile?.full_name || profile?.email}
               </p>
             </div>
           </div>
@@ -218,7 +201,7 @@ function RoutePasswordModal({
               setPassword(e.target.value);
               if (errorMsg) setErrorMsg('');
             }}
-            placeholder="Owner / Superadmin পাসওয়ার্ড"
+            placeholder="Owner লগইন পাসওয়ার্ড"
             className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
           />
 
@@ -250,11 +233,11 @@ function RoutePasswordModal({
 }
 
 function SensitiveRouteGuard({ path, title, children }) {
-  const { profile, isOwner } = useAuth();
+  const { isOwner, isManager, isPlatformAdmin } = useAuth();
   const location = useLocation();
   const { unlockedPath, requestSensitiveAccess } = useRouteSecurity();
 
-  const canAccess = isOwnerOrSuperAdmin(profile, isOwner);
+  const canAccess = isOwner || isManager || isPlatformAdmin;
 
   if (!canAccess) {
     return <Navigate to="/pos" replace />;
@@ -269,10 +252,10 @@ function SensitiveRouteGuard({ path, title, children }) {
         <div className="mx-auto mt-8 max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
           <Lock className="mx-auto h-8 w-8 text-blue-600" />
           <h3 className="mt-3 text-base font-bold text-slate-900">
-            এই সেকশনে প্রবেশ করতে Owner / Superadmin পাসওয়ার্ড দিন
+            এই সেকশনে প্রবেশ করতে Owner পাসওয়ার্ড দিন
           </h3>
           <p className="mt-1 text-xs text-slate-500">
-            ট্যাব পরিবর্তনের সাথে সাথে {title} স্বয়ংক্রিয়ভাবে লক হয়ে গেছে।
+            নিরাপত্তার স্বার্থে {title} স্বয়ংক্রিয়ভাবে লক হয়ে গেছে।
           </p>
           <button
             type="button"
@@ -292,17 +275,15 @@ function SensitiveRouteGuard({ path, title, children }) {
 function RouterSecurityShell({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { profile, isOwner } = useAuth();
+  const { isOwner, isManager, isPlatformAdmin } = useAuth();
 
-  const canAccessSensitive = isOwnerOrSuperAdmin(profile, isOwner);
+  const canAccessSensitive = isOwner || isManager || isPlatformAdmin;
   const [unlockedPath, setUnlockedPath] = useState(null);
   const [pendingPath, setPendingPath] = useState(null);
 
   useEffect(() => {
     const currentPath = location.pathname;
-    if (isPublicPath(currentPath)) {
-      return;
-    }
+    if (isPublicPath(currentPath)) return;
     if (!SENSITIVE_PATHS.has(currentPath)) {
       setUnlockedPath(null);
     } else if (!canAccessSensitive) {
@@ -373,7 +354,6 @@ function RouterSecurityShell({ children }) {
 
 function BlindAuditRouteView() {
   const { setAuditLocked } = useAuditLock();
-
   useEffect(() => {
     return () => setAuditLocked(false);
   }, [setAuditLocked]);
@@ -386,7 +366,7 @@ function BlindAuditRouteView() {
 }
 
 function DueLedgerSection() {
-  const { shopId } = useAuth();
+  const { shopId, shop } = useAuth();
   const [sortBy, setSortBy] = useState('oldest');
   const [search, setSearch] = useState('');
   const [customers, setCustomers] = useState([]);
@@ -480,12 +460,39 @@ function DueLedgerSection() {
     await loadLedger(() => true);
   };
 
+  const handleShareDuePdf = async (cust) => {
+    const pdfBlob = createCustomerDuePdfBlob(cust, shop);
+    const msg = buildCustomerDueTextMessage(cust, shop);
+    await shareFileOrFallback({
+      phone: cust.customerPhone,
+      textMessage: msg,
+      blob: pdfBlob,
+      fileName: `${cust.customerName || 'customer'}-due-statement.pdf`,
+      mimeType: 'application/pdf',
+      shop,
+    });
+  };
+
+  const handleShareDueImage = async (cust) => {
+    const imgBlob = await createCustomerDueImageBlob(cust, shop);
+    if (!imgBlob) return;
+    const msg = buildCustomerDueTextMessage(cust, shop);
+    await shareFileOrFallback({
+      phone: cust.customerPhone,
+      textMessage: msg,
+      blob: imgBlob,
+      fileName: `${cust.customerName || 'customer'}-due.png`,
+      mimeType: 'image/png',
+      shop,
+    });
+  };
+
   return (
     <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold text-slate-900">
-            ডিউ তালিকা (মোট বাকি: ₹{totalDue})
+            ডিউ খাতা / লেজার (মোট বাকি: ₹{totalDue})
           </h3>
           <p className="text-sm text-slate-500">
             নামের পাশে কতটা ডিউ বিল আছে দেখুন; খুললে তারিখ অনুযায়ী সব বিল আলাদা দেখাবে
@@ -541,7 +548,7 @@ function DueLedgerSection() {
                     <p className="text-xs text-slate-600">
                       ফোন: {cust.customerPhone} •{' '}
                       <span className="font-semibold text-amber-700">
-                        {cust.billCount}টি ডিউ
+                        {cust.billCount}টি ডিউ বিল
                       </span>
                     </p>
                   </div>
@@ -566,7 +573,7 @@ function DueLedgerSection() {
                   <div className="space-y-3 border-t border-slate-200 bg-white px-3.5 py-3.5 text-sm">
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
                       <p className="mb-2 text-xs font-semibold text-emerald-900">
-                        মোট শোধ নিন (পুরোনো বিল থেকে সমন্বিত):
+                        মোট শোধ নিন (পুরোনো বিল থেকে সমন্বয় হবে):
                       </p>
                       <div className="flex flex-wrap items-end gap-2">
                         <input
@@ -609,18 +616,34 @@ function DueLedgerSection() {
                         </button>
                       </div>
 
-                      <div className="mt-2.5">
+                      <div className="mt-3 flex flex-wrap gap-2 pt-2 border-t border-emerald-200/70">
                         <button
                           type="button"
                           onClick={() =>
                             openWhatsAppText(
                               cust.customerPhone,
-                              buildCustomerDueTextMessage(cust)
+                              buildCustomerDueTextMessage(cust, shop)
                             )
                           }
-                          className="rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                         >
-                          WhatsApp-এ ডিউ বিবরণ পাঠান
+                          <MessageCircle className="h-3.5 w-3.5" /> WhatsApp মেসেজ
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleShareDuePdf(cust)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                        >
+                          <FileText className="h-3.5 w-3.5" /> ডিউ স্টেটমেন্ট PDF
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleShareDueImage(cust)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" /> স্টেটমেন্ট ছবি (PNG)
                         </button>
                       </div>
                     </div>
@@ -764,7 +787,6 @@ function AppRoutes() {
   return (
     <RouterSecurityShell>
       <Routes>
-        {/* পাবলিক ও দোকান ম্যানেজমেন্ট লিংক */}
         <Route path="/catalog" element={<CustomerCatalog />} />
         <Route path="/catalog/:slug" element={<CustomerCatalog />} />
         <Route path="/register-shop" element={<ShopRegister />} />
