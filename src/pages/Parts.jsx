@@ -7,11 +7,13 @@ import { OwnerPasswordModal } from '../components/OwnerPasswordModal';
 import { BarcodePdfModal } from '../components/BarcodePdfModal';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
+  ArrowLeftRight,
   ArrowUpDown,
   BookmarkPlus,
   Calculator,
   Camera,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   Edit3,
   Eye,
@@ -27,6 +29,7 @@ import {
   ShoppingBag,
   Star,
   Trash2,
+  Warehouse,
   X,
   XCircle,
 } from 'lucide-react';
@@ -49,12 +52,14 @@ const EMPTY_FORM = {
   min_retail_price: '',
   min_mechanic_price: '',
   stock_qty: '',
+  godown_stock: '',
   min_stock: '2',
   pack_unit: '',
   pack_size: '',
   pack_price: '',
   is_fast_select: false,
   show_stock_in_catalog: false,
+  enable_blind_audit: true,
 };
 
 function formatQty(val) {
@@ -113,6 +118,7 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
       : Math.max(0, Number(minMechRaw) || 0);
 
   const stockVal = Math.max(0, Number(raw.stock_qty ?? raw.current_stock ?? 0) || 0);
+  const godownVal = Math.max(0, Number(raw.godown_stock ?? 0) || 0);
   const minVal = Math.max(0, Number(raw.min_stock ?? raw.min_stock_alert ?? 2) || 0);
 
   const statusVal =
@@ -135,6 +141,11 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
         ? priceNum
         : null;
   }
+
+  const enableAuditVal =
+    raw.enable_blind_audit === undefined
+      ? unitType !== 'weight'
+      : Boolean(raw.enable_blind_audit);
 
   return {
     ...(shopId ? { shop_id: shopId } : {}),
@@ -163,6 +174,7 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
     min_mechanic_price: minMechVal,
     stock_qty: stockVal,
     current_stock: stockVal,
+    godown_stock: godownVal,
     min_stock: minVal,
     min_stock_alert: minVal,
     pack_unit: cleanPackUnit,
@@ -170,6 +182,7 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
     pack_price: cleanPackPrice,
     is_fast_select: Boolean(raw.is_fast_select),
     show_stock_in_catalog: Boolean(raw.show_stock_in_catalog),
+    enable_blind_audit: enableAuditVal,
   };
 }
 
@@ -310,8 +323,10 @@ export default function Parts() {
   const labels = useMemo(() => getVerticalLabels(businessType), [businessType]);
 
   const canDeleteAsOwner = isStrictlyOwner(profile);
-  const isStrictOwnerRole =
-    String(profile?.role || '').trim().toLowerCase() === 'owner';
+  const roleText = String(profile?.role || '').trim().toLowerCase();
+  const isStrictOwnerRole = roleText === 'owner';
+  const canTransferStock =
+    roleText === 'owner' || roleText === 'super_admin' || roleText === 'admin';
 
   const [parts, setParts] = useState([]);
   const [toOrderList, setToOrderList] = useState([]);
@@ -322,6 +337,7 @@ export default function Parts() {
   const [orderUnitModeMap, setOrderUnitModeMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
   const [receiveUnitModeMap, setReceiveUnitModeMap] = useState({});
+  const [receiveDestMap, setReceiveDestMap] = useState({}); // 'shop' | 'godown'
 
   const [showToOrderSection, setShowToOrderSection] = useState(false);
   const [showPendingSection, setShowPendingSection] = useState(false);
@@ -344,6 +360,13 @@ export default function Parts() {
   const [editForm, setEditForm] = useState(EMPTY_FORM);
   const [updatingId, setUpdatingId] = useState(null);
 
+  // গোডাউন ↔ দোকান ট্রান্সফার মোডাল
+  const [transferPart, setTransferPart] = useState(null);
+  const [transferDir, setTransferDir] = useState('godown_to_shop'); // 'godown_to_shop' | 'shop_to_godown'
+  const [transferQty, setTransferQty] = useState('');
+  const [transferUnitMode, setTransferUnitMode] = useState('base'); // 'base' | 'pack'
+  const [transferSaving, setTransferSaving] = useState(false);
+
   const [partToDelete, setPartToDelete] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -354,11 +377,11 @@ export default function Parts() {
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
 
   // পেটি / প্যাকেট → স্টক ও কেনা দাম শর্টকাট ক্যালকুলেটর
-  const [packCalcTarget, setPackCalcTarget] = useState(null); // null | 'add' | 'edit'
+  const [packCalcTarget, setPackCalcTarget] = useState(null);
   const [packCalcPacks, setPackCalcPacks] = useState('1');
   const [packCalcPerPack, setPackCalcPerPack] = useState('');
   const [packCalcCost, setPackCalcCost] = useState('');
-  const [packCalcCostMode, setPackCalcCostMode] = useState('per_pack'); // 'per_pack' | 'total'
+  const [packCalcCostMode, setPackCalcCostMode] = useState('per_pack');
 
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcTarget, setCalcTarget] = useState('add');
@@ -418,7 +441,7 @@ export default function Parts() {
       supabase
         .from('stock_orders')
         .select(
-          '*, parts(name, part_name, bike_model, brand, unit_type, stock_qty, current_stock, cost_price, purchase_price)'
+          '*, parts(name, part_name, bike_model, brand, unit_type, stock_qty, current_stock, godown_stock, cost_price, purchase_price)'
         )
         .eq('shop_id', shopId)
         .in('status', ['wishlist', 'to_order', 'pending'])
@@ -621,6 +644,127 @@ export default function Parts() {
     setPackCalcTarget(null);
   }
 
+  function openTransferModal(part) {
+    if (!canTransferStock) return;
+    setError('');
+    setMessage('');
+    const godownAmt = Number(part.godown_stock ?? 0);
+    setTransferPart(part);
+    setTransferDir(godownAmt > 0 ? 'godown_to_shop' : 'shop_to_godown');
+    setTransferQty('');
+    setTransferUnitMode('base');
+  }
+
+  async function handleConfirmTransfer(e) {
+    e.preventDefault();
+    if (!transferPart || !shopId || !canTransferStock) return;
+
+    const rawNum = Number(transferQty || 0);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) {
+      setError('সঠিক পরিমাণ লিখুন।');
+      return;
+    }
+
+    const packMeta = packMetaByPartId[transferPart.id];
+    const isPackMode = transferUnitMode === 'pack' && Boolean(packMeta);
+    const moveQty = isPackMode
+      ? Number((rawNum * packMeta.packSize).toFixed(3))
+      : Number(rawNum.toFixed(3));
+
+    const currentShop = Number(
+      transferPart.stock_qty ?? transferPart.current_stock ?? 0
+    );
+    const currentGodown = Number(transferPart.godown_stock ?? 0);
+    const unitSuffix = transferPart.unitType === 'weight' ? 'kg' : 'pcs';
+
+    if (transferDir === 'godown_to_shop' && moveQty > currentGodown) {
+      setError(
+        `গোডাউনে আছে মাত্র ${formatQty(currentGodown)} ${unitSuffix}! এর বেশি আনা যাবে না।`
+      );
+      return;
+    }
+    if (transferDir === 'shop_to_godown' && moveQty > currentShop) {
+      setError(
+        `দোকানে আছে মাত্র ${formatQty(currentShop)} ${unitSuffix}! এর বেশি পাঠানো যাবে না।`
+      );
+      return;
+    }
+
+    const nextShop =
+      transferDir === 'godown_to_shop'
+        ? Number((currentShop + moveQty).toFixed(3))
+        : Number((currentShop - moveQty).toFixed(3));
+    const nextGodown =
+      transferDir === 'godown_to_shop'
+        ? Number((currentGodown - moveQty).toFixed(3))
+        : Number((currentGodown + moveQty).toFixed(3));
+    const minVal = Number(
+      transferPart.min_stock ?? transferPart.min_stock_alert ?? 2
+    );
+    const nextStatus =
+      nextShop <= 0
+        ? 'out_of_stock'
+        : nextShop <= minVal
+          ? 'low_stock'
+          : 'in_stock';
+
+    setTransferSaving(true);
+    setError('');
+    try {
+      const { error: updErr } = await supabase
+        .from('parts')
+        .update({
+          stock_qty: nextShop,
+          current_stock: nextShop,
+          godown_stock: nextGodown,
+          restock_status: nextStatus,
+        })
+        .eq('id', transferPart.id)
+        .eq('shop_id', shopId);
+
+      if (updErr) throw updErr;
+
+      setParts((prev) =>
+        prev.map((p) =>
+          p.id === transferPart.id
+            ? {
+                ...p,
+                stock_qty: nextShop,
+                current_stock: nextShop,
+                godown_stock: nextGodown,
+                restock_status: nextStatus,
+              }
+            : p
+        )
+      );
+
+      const dirLabel =
+        transferDir === 'godown_to_shop'
+          ? 'Godown -> Shop'
+          : 'Shop -> Godown';
+      await logActivity('GODOWN_TRANSFER', {
+        shopId,
+        entityType: 'parts',
+        entityId: transferPart.id,
+        description: `${transferPart.displayName}: ${dirLabel} ${formatQty(moveQty)} ${unitSuffix} (Shop: ${formatQty(currentShop)}->${formatQty(nextShop)}, Godown: ${formatQty(currentGodown)}->${formatQty(nextGodown)})`,
+      });
+
+      setMessage(
+        `${transferPart.displayName}: ${formatQty(moveQty)} ${unitSuffix} ${
+          transferDir === 'godown_to_shop'
+            ? 'গোডাউন থেকে দোকানে'
+            : 'দোকান থেকে গোডাউনে'
+        } ট্রান্সফার হয়েছে! (দোকান: ${formatQty(nextShop)}, গোডাউন: ${formatQty(nextGodown)})`
+      );
+      setTransferPart(null);
+      setTransferQty('');
+    } catch (err) {
+      setError(err?.message || 'ট্রান্সফার করা যায়নি।');
+    } finally {
+      setTransferSaving(false);
+    }
+  }
+
   const mrpNum = Math.max(0, Number(calcMrp) || 0);
   const buyPctNum = Math.min(100, Math.max(0, Number(calcBuyPct) || 0));
   const retailPctNum = Math.min(100, Math.max(0, Number(calcRetailPct) || 0));
@@ -712,7 +856,10 @@ export default function Parts() {
       setParts((prev) => [data, ...prev]);
       setForm(EMPTY_FORM);
       setMessage('নতুন আইটেম ক্লাউডে সেভ হয়েছে।');
-      await logActivity('ADD_PART', `Added item ${partName}`);
+      await logActivity('ADD_PART', {
+        shopId,
+        description: `Added item ${partName}`,
+      });
     }
     setSaving(false);
   }
@@ -753,12 +900,17 @@ export default function Parts() {
           0
       ),
       stock_qty: String(part.stock_qty ?? part.current_stock ?? 0),
+      godown_stock: String(part.godown_stock ?? 0),
       min_stock: String(part.min_stock ?? part.min_stock_alert ?? 2),
       pack_unit: part.pack_unit || '',
       pack_size: part.pack_size ? String(part.pack_size) : '',
       pack_price: part.pack_price ? String(part.pack_price) : '',
       is_fast_select: Boolean(part.is_fast_select),
       show_stock_in_catalog: Boolean(part.show_stock_in_catalog),
+      enable_blind_audit:
+        part.enable_blind_audit === undefined || part.enable_blind_audit === null
+          ? part.unit_type !== 'weight'
+          : Boolean(part.enable_blind_audit),
     });
   }
 
@@ -800,7 +952,10 @@ export default function Parts() {
     setEditingId(null);
     setUpdatingId(null);
     setMessage(`${partName}-এর তথ্য আপডেট হয়েছে।`);
-    await logActivity('UPDATE_PART', `Updated item details for ${partName}`);
+    await logActivity('UPDATE_PART', {
+      shopId,
+      description: `Updated item details for ${partName}`,
+    });
   }
 
   async function handleToggleFastSelect(part) {
@@ -862,10 +1017,10 @@ export default function Parts() {
           : p
       )
     );
-    await logActivity(
-      'ADJUST_STOCK',
-      `${part.name || part.part_name || 'Item'}: ${currentQty} -> ${nextQty}`
-    );
+    await logActivity('ADJUST_STOCK', {
+      shopId,
+      description: `${part.name || part.part_name || 'Item'}: ${currentQty} -> ${nextQty}`,
+    });
   }
 
   async function handleAddToOrderList(part) {
@@ -993,7 +1148,10 @@ export default function Parts() {
     ]);
     setReceiveQtyMap((prev) => ({ ...prev, [item.orderId]: String(qty) }));
     setMessage(`${item.name} — ${formatQty(qty)} অর্ডার লিস্টে চলে গেছে।`);
-    await logActivity('PLACE_ORDER', `Ordered ${qty} of ${item.name}`);
+    await logActivity('PLACE_ORDER', {
+      shopId,
+      description: `Ordered ${qty} of ${item.name}`,
+    });
   }
 
   async function handlePlaceOrder(part) {
@@ -1047,7 +1205,10 @@ export default function Parts() {
     setReceiveQtyMap((prev) => ({ ...prev, [data.id]: String(qty) }));
     setOrderQtyMap((prev) => ({ ...prev, [part.id]: '' }));
     setMessage(`${partLabel} — ${formatQty(qty)} অর্ডার ডাটাবেসে সেভ হয়েছে।`);
-    await logActivity('PLACE_ORDER', `Ordered ${qty} of ${partLabel}`);
+    await logActivity('PLACE_ORDER', {
+      shopId,
+      description: `Ordered ${qty} of ${partLabel}`,
+    });
   }
 
   async function handleConfirmReceived(orderItem) {
@@ -1063,15 +1224,26 @@ export default function Parts() {
     const arrivedNow = isPackMode
       ? Number((rawArrived * packMeta.packSize).toFixed(3))
       : rawArrived;
+    const dest = receiveDestMap[orderItem.orderId] || 'shop';
 
     const currentPart = parts.find((p) => p.id === orderItem.partId);
     if (!currentPart) return setError('আইটেমটি খুঁজে পাওয়া যায়নি।');
 
-    const currentQty = Number(currentPart.stock_qty ?? currentPart.current_stock ?? 0);
-    const nextStock = Number((currentQty + arrivedNow).toFixed(3));
+    const currentShop = Number(
+      currentPart.stock_qty ?? currentPart.current_stock ?? 0
+    );
+    const currentGodown = Number(currentPart.godown_stock ?? 0);
+    const nextShop =
+      dest === 'godown'
+        ? currentShop
+        : Number((currentShop + arrivedNow).toFixed(3));
+    const nextGodown =
+      dest === 'godown'
+        ? Number((currentGodown + arrivedNow).toFixed(3))
+        : currentGodown;
     const minVal = Number(currentPart.min_stock ?? currentPart.min_stock_alert ?? 2);
     const nextStatus =
-      nextStock <= 0 ? 'out_of_stock' : nextStock <= minVal ? 'low_stock' : 'in_stock';
+      nextShop <= 0 ? 'out_of_stock' : nextShop <= minVal ? 'low_stock' : 'in_stock';
     const totalReceived = Number(
       (Number(orderItem.receivedQty || 0) + arrivedNow).toFixed(3)
     );
@@ -1085,8 +1257,9 @@ export default function Parts() {
       const { error: stockErr } = await supabase
         .from('parts')
         .update({
-          stock_qty: nextStock,
-          current_stock: nextStock,
+          stock_qty: nextShop,
+          current_stock: nextShop,
+          godown_stock: nextGodown,
           restock_status: nextStatus,
         })
         .eq('id', currentPart.id)
@@ -1109,13 +1282,15 @@ export default function Parts() {
     }
 
     const partLabel = currentPart.name || currentPart.part_name || 'Item';
+    const destText = dest === 'godown' ? 'গোডাউনে' : 'দোকানে';
     setParts((prev) =>
       prev.map((p) =>
         p.id === currentPart.id
           ? {
               ...p,
-              stock_qty: nextStock,
-              current_stock: nextStock,
+              stock_qty: nextShop,
+              current_stock: nextShop,
+              godown_stock: nextGodown,
               restock_status: nextStatus,
             }
           : p
@@ -1126,7 +1301,7 @@ export default function Parts() {
         prev.filter((item) => item.orderId !== orderItem.orderId)
       );
       setMessage(
-        `${partLabel} — ${formatQty(arrivedNow)} স্টকে যোগ হয়েছে (মোট স্টক: ${formatQty(nextStock)})।`
+        `${partLabel} — ${formatQty(arrivedNow)} ${destText} যোগ হয়েছে (দোকান: ${formatQty(nextShop)}, গোডাউন: ${formatQty(nextGodown)})।`
       );
     } else {
       setPendingOrders((prev) =>
@@ -1145,13 +1320,13 @@ export default function Parts() {
         [orderItem.orderId]: String(remaining),
       }));
       setMessage(
-        `${partLabel} — ${formatQty(arrivedNow)} স্টকে যোগ হয়েছে। এখনো ${formatQty(remaining)} বাকি।`
+        `${partLabel} — ${formatQty(arrivedNow)} ${destText} যোগ হয়েছে। এখনো ${formatQty(remaining)} বাকি।`
       );
     }
-    await logActivity(
-      'RECEIVE_STOCK',
-      `Received ${arrivedNow} of ${partLabel} -> stock ${nextStock}`
-    );
+    await logActivity('RECEIVE_STOCK', {
+      shopId,
+      description: `Received ${arrivedNow} of ${partLabel} into ${dest.toUpperCase()} -> shop ${nextShop}, godown ${nextGodown}`,
+    });
   }
 
   async function handleCancelOrderRow(orderItem) {
@@ -1277,10 +1452,10 @@ export default function Parts() {
     setToOrderList((prev) => prev.filter((o) => o.partId !== target.id));
     if (editingId === target.id) setEditingId(null);
     setPartToDelete(null);
-    await logActivity(
-      'DELETE_PART_BY_OWNER',
-      `Owner deleted item ${target.name || target.part_name || 'Item'}`
-    );
+    await logActivity('DELETE_PART_BY_OWNER', {
+      shopId,
+      description: `Owner deleted item ${target.name || target.part_name || 'Item'}`,
+    });
   }
 
   const normalizedParts = useMemo(
@@ -1312,7 +1487,12 @@ export default function Parts() {
             0
         ),
         displayStock: Number(p.stock_qty ?? p.current_stock ?? 0),
+        displayGodown: Number(p.godown_stock ?? 0),
         displayMin: Number(p.min_stock ?? p.min_stock_alert ?? 2),
+        auditEnabled:
+          p.enable_blind_audit === undefined || p.enable_blind_audit === null
+            ? p.unit_type !== 'weight'
+            : Boolean(p.enable_blind_audit),
       })),
     [parts]
   );
@@ -1468,6 +1648,15 @@ export default function Parts() {
   const addPackPreview = getPackPreviewText(form, isWeightForm);
   const editPackPreview = getPackPreviewText(editForm, isWeightEdit);
 
+  const activeTransferPack = transferPart
+    ? packMetaByPartId[transferPart.id]
+    : null;
+  const transferRawNum = Math.max(0, Number(transferQty) || 0);
+  const transferMoveBase =
+    transferUnitMode === 'pack' && activeTransferPack
+      ? Number((transferRawNum * activeTransferPack.packSize).toFixed(3))
+      : transferRawNum;
+
   return (
     <div className="space-y-4">
       <datalist id="pack-unit-options">
@@ -1593,7 +1782,7 @@ export default function Parts() {
                           liveStock <= 0 ? 'text-rose-600' : 'text-indigo-700'
                         }
                       >
-                        লাইভ স্টক: {formatQty(liveStock)} {unitSuffix}
+                        দোকানে স্টক: {formatQty(liveStock)} {unitSuffix}
                       </strong>
                       {isPackMode && effectiveBaseQty > 0
                         ? ` • অর্ডার হবে: ${formatQty(effectiveBaseQty)} ${unitSuffix}`
@@ -1713,6 +1902,7 @@ export default function Parts() {
                 remainingCost - arrivingNowCost
               );
               const unitSuffix = orderItem.unitType === 'weight' ? 'kg' : 'pcs';
+              const destVal = receiveDestMap[orderItem.orderId] || 'shop';
 
               return (
                 <div
@@ -1734,10 +1924,23 @@ export default function Parts() {
                       </span>{' '}
                       • বাকি দাম: ₹{remainingCost} (এখন আসছে:{' '}
                       {formatQty(arrivingNowQty)} {unitSuffix} = ₹{arrivingNowCost}{' '}
-                      | এরপর বাকি থাকবে: ₹{afterArrivalRemainingCost})
+                      | এরপর বাকি: ₹{afterArrivalRemainingCost})
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      value={destVal}
+                      onChange={(e) =>
+                        setReceiveDestMap((prev) => ({
+                          ...prev,
+                          [orderItem.orderId]: e.target.value,
+                        }))
+                      }
+                      className="rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-bold text-teal-900"
+                    >
+                      <option value="shop">দোকানে রাখুন</option>
+                      <option value="godown">গোডাউনে রাখুন</option>
+                    </select>
                     {packMeta && (
                       <button
                         type="button"
@@ -1991,7 +2194,11 @@ export default function Parts() {
                 <button
                   type="button"
                   onClick={() =>
-                    setForm((prev) => ({ ...prev, unit_type: 'piece' }))
+                    setForm((prev) => ({
+                      ...prev,
+                      unit_type: 'piece',
+                      enable_blind_audit: true,
+                    }))
                   }
                   className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                     form.unit_type !== 'weight'
@@ -2004,7 +2211,11 @@ export default function Parts() {
                 <button
                   type="button"
                   onClick={() =>
-                    setForm((prev) => ({ ...prev, unit_type: 'weight' }))
+                    setForm((prev) => ({
+                      ...prev,
+                      unit_type: 'weight',
+                      enable_blind_audit: false,
+                    }))
                   }
                   className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                     form.unit_type === 'weight'
@@ -2238,10 +2449,18 @@ export default function Parts() {
           <input
             type="number"
             step={isWeightForm ? '0.001' : '1'}
-            placeholder={isWeightForm ? 'স্টক (kg)' : 'স্টক সংখ্যা (পিস)'}
+            placeholder={isWeightForm ? 'দোকান স্টক (kg)' : 'দোকান স্টক (পিস)'}
             value={form.stock_qty}
             onChange={(e) => setForm({ ...form, stock_qty: e.target.value })}
             className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+          />
+          <input
+            type="number"
+            step={isWeightForm ? '0.001' : '1'}
+            placeholder={isWeightForm ? 'গোডাউন স্টক (kg)' : 'গোডাউন স্টক (ঐচ্ছিক)'}
+            value={form.godown_stock}
+            onChange={(e) => setForm({ ...form, godown_stock: e.target.value })}
+            className="rounded-lg border border-teal-300 bg-teal-50/40 px-2.5 py-2 text-sm"
           />
           <input
             type="number"
@@ -2299,21 +2518,44 @@ export default function Parts() {
           </div>
         )}
 
-        <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">
-          <input
-            type="checkbox"
-            checked={Boolean(form.show_stock_in_catalog)}
-            onChange={(e) =>
-              setForm((prev) => ({
-                ...prev,
-                show_stock_in_catalog: e.target.checked,
-              }))
-            }
-            className="h-4 w-4 accent-blue-600"
-          />
-          <Eye className="h-3.5 w-3.5 text-slate-500" />
-          <span>কাস্টমার ক্যাটালগে এই আইটেমের সঠিক স্টক সংখ্যা দেখান</span>
-        </label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs font-semibold text-slate-800">
+            <input
+              type="checkbox"
+              checked={Boolean(form.enable_blind_audit)}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  enable_blind_audit: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+            <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+            <span>
+              ব্লাইন্ড অডিটে রাখুন{' '}
+              <span className="font-normal text-slate-500">
+                (নাট-বল্টু/ওজন হলে বন্ধ রাখুন)
+              </span>
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={Boolean(form.show_stock_in_catalog)}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  show_stock_in_catalog: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 accent-blue-600"
+            />
+            <Eye className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <span>ক্যাটালগে সঠিক স্টক সংখ্যা দেখান</span>
+          </label>
+        </div>
 
         <button
           type="submit"
@@ -2451,6 +2693,13 @@ export default function Parts() {
                           kg
                         </span>
                       )}
+                      {part.displayGodown > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-900">
+                          <Warehouse className="h-2.5 w-2.5" /> গোডাউন:{' '}
+                          {formatQty(part.displayGodown)}
+                          {isWeight ? 'kg' : ''}
+                        </span>
+                      )}
                       {hasPack && (
                         <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
                           1 {part.pack_unit} = {formatQty(part.pack_size)}{' '}
@@ -2458,6 +2707,11 @@ export default function Parts() {
                           {Number(part.pack_price || 0) > 0
                             ? ` • ₹${part.pack_price}`
                             : ''}
+                        </span>
+                      )}
+                      {!part.auditEnabled && (
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                          No Audit
                         </span>
                       )}
                       {part.show_stock_in_catalog && (
@@ -2662,6 +2916,7 @@ export default function Parts() {
                             setEditForm({
                               ...editForm,
                               unit_type: e.target.value,
+                              enable_blind_audit: e.target.value !== 'weight',
                             })
                           }
                           className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-950"
@@ -2763,7 +3018,7 @@ export default function Parts() {
                       <input
                         type="number"
                         step={isWeightEdit ? '0.001' : '1'}
-                        placeholder={isWeightEdit ? 'স্টক (kg)' : 'স্টক'}
+                        placeholder={isWeightEdit ? 'দোকান (kg)' : 'দোকান স্টক'}
                         value={editForm.stock_qty}
                         onChange={(e) =>
                           setEditForm({
@@ -2772,6 +3027,19 @@ export default function Parts() {
                           })
                         }
                         className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        step={isWeightEdit ? '0.001' : '1'}
+                        placeholder={isWeightEdit ? 'গোডাউন (kg)' : 'গোডাউন স্টক'}
+                        value={editForm.godown_stock}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            godown_stock: e.target.value,
+                          })
+                        }
+                        className="rounded-lg border border-teal-300 bg-teal-50 px-2 py-1.5 text-xs"
                       />
                       <input
                         type="number"
@@ -2852,6 +3120,20 @@ export default function Parts() {
                             Fast Select
                           </label>
                         )}
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editForm.enable_blind_audit)}
+                            onChange={(e) =>
+                              setEditForm({
+                                ...editForm,
+                                enable_blind_audit: e.target.checked,
+                              })
+                            }
+                            className="h-3.5 w-3.5 accent-emerald-600"
+                          />
+                          অডিটে রাখুন
+                        </label>
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-800">
                           <input
                             type="checkbox"
@@ -2864,7 +3146,7 @@ export default function Parts() {
                             }
                             className="h-3.5 w-3.5 accent-blue-600"
                           />
-                          ক্যাটালগে স্টক দেখান
+                          ক্যাটালগে স্টক
                         </label>
                       </div>
                       <div className="flex flex-wrap justify-end gap-2">
@@ -2909,19 +3191,30 @@ export default function Parts() {
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => handleAddToOrderList(part)}
-                    disabled={inWishlist}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                      inWishlist
-                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                        : 'border-slate-300 bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <BookmarkPlus className="h-3.5 w-3.5" />{' '}
-                    {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canTransferStock && (
+                      <button
+                        type="button"
+                        onClick={() => openTransferModal(part)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" /> ট্রান্সফার
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleAddToOrderList(part)}
+                      disabled={inWishlist}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
+                        inWishlist
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-300 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />{' '}
+                      {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {packMeta && (
                       <button
@@ -2986,6 +3279,155 @@ export default function Parts() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {transferPart && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleConfirmTransfer}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Warehouse className="h-5 w-5 text-teal-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    গোডাউন ↔ দোকান ট্রান্সফার
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {transferPart.displayName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferPart(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs">
+                <div>
+                  <p className="text-slate-500">দোকানে স্টক</p>
+                  <p className="text-base font-extrabold text-slate-900">
+                    {formatQty(transferPart.displayStock)}{' '}
+                    {transferPart.unitType === 'weight' ? 'kg' : 'pcs'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">গোডাউনে স্টক</p>
+                  <p className="text-base font-extrabold text-teal-800">
+                    {formatQty(transferPart.displayGodown)}{' '}
+                    {transferPart.unitType === 'weight' ? 'kg' : 'pcs'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setTransferDir('godown_to_shop')}
+                  className={`rounded-xl border py-2 ${
+                    transferDir === 'godown_to_shop'
+                      ? 'border-teal-600 bg-teal-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  গোডাউন → দোকান
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTransferDir('shop_to_godown')}
+                  className={`rounded-xl border py-2 ${
+                    transferDir === 'shop_to_godown'
+                      ? 'border-teal-600 bg-teal-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  দোকান → গোডাউন
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {activeTransferPack && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTransferUnitMode((m) =>
+                        m === 'pack' ? 'base' : 'pack'
+                      )
+                    }
+                    className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold ${
+                      transferUnitMode === 'pack'
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                    }`}
+                  >
+                    {transferUnitMode === 'pack'
+                      ? activeTransferPack.packUnit
+                      : transferPart.unitType === 'weight'
+                        ? 'kg'
+                        : 'pcs'}
+                  </button>
+                )}
+                <input
+                  type="number"
+                  min="0.001"
+                  step={
+                    transferUnitMode !== 'pack' &&
+                    transferPart.unitType === 'weight'
+                      ? '0.001'
+                      : '1'
+                  }
+                  autoFocus
+                  required
+                  value={transferQty}
+                  onChange={(e) => setTransferQty(e.target.value)}
+                  placeholder="কত পরিমাণ সরাবেন?"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold"
+                />
+              </div>
+
+              {transferMoveBase > 0 && (
+                <p className="rounded-lg bg-teal-50 px-3 py-2 text-xs font-bold text-teal-900">
+                  দোকান:{' '}
+                  {formatQty(
+                    transferDir === 'godown_to_shop'
+                      ? transferPart.displayStock + transferMoveBase
+                      : Math.max(0, transferPart.displayStock - transferMoveBase)
+                  )}{' '}
+                  • গোডাউন:{' '}
+                  {formatQty(
+                    transferDir === 'godown_to_shop'
+                      ? Math.max(0, transferPart.displayGodown - transferMoveBase)
+                      : transferPart.displayGodown + transferMoveBase
+                  )}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={transferSaving}
+                  onClick={() => setTransferPart(null)}
+                  className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-700"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={transferSaving || transferMoveBase <= 0}
+                  className="rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50"
+                >
+                  {transferSaving ? 'হচ্ছে...' : 'ট্রান্সফার নিশ্চিত করুন'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 
