@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useAuditLock } from '../../App';
 import ShopSettingsModal from '../ShopSettingsModal';
+import { OwnerPasswordModal } from '../OwnerPasswordModal';
 import {
   Receipt,
   Boxes,
@@ -12,7 +13,7 @@ import {
   Sparkles,
   LogOut,
   Type,
-  SlidersHorizontal,
+  Settings,
 } from 'lucide-react';
 
 function getBusinessBadge(businessType) {
@@ -45,6 +46,7 @@ export function AppShell({ title, children }) {
   const { auditLocked } = useAuditLock();
   const { pathname } = useLocation();
   const [largeFont, setLargeFont] = useState(false);
+  const [showSettingsLock, setShowSettingsLock] = useState(false);
   const [showShopSettings, setShowShopSettings] = useState(false);
 
   useEffect(() => {
@@ -65,6 +67,11 @@ export function AppShell({ title, children }) {
       ? 'Manager'
       : 'Staff';
   const lockActive = ownerAccess && Boolean(auditLocked);
+
+  const isWidePos = pathname === '/pos';
+  const containerWidth = isWidePos
+    ? 'max-w-2xl lg:max-w-5xl'
+    : 'max-w-2xl';
 
   const resolvedBusinessType = businessType || shop?.business_type || 'bike_parts';
   const verticalMeta = useMemo(
@@ -142,7 +149,9 @@ export function AppShell({ title, children }) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-4 py-3">
+        <div
+          className={`mx-auto flex items-center justify-between gap-2 px-4 py-3 ${containerWidth}`}
+        >
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
@@ -169,13 +178,13 @@ export function AppShell({ title, children }) {
             {isStrictOwner && shop?.id && (
               <button
                 type="button"
-                onClick={() => setShowShopSettings(true)}
-                title="দোকানের ধরন ও সেটিংস"
-                aria-label="Shop Settings"
+                onClick={() => setShowSettingsLock(true)}
+                title="দোকানের সব সেটিংস (Owner পাসওয়ার্ড সুরক্ষিত)"
+                aria-label="Settings"
                 className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Shop Type</span>
+                <Settings className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Settings</span>
               </button>
             )}
 
@@ -206,11 +215,13 @@ export function AppShell({ title, children }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-2xl px-3 pt-3 pb-20">{children}</main>
+      <main className={`mx-auto px-3 pt-3 pb-20 ${containerWidth}`}>
+        {children}
+      </main>
 
       <nav className="fixed right-0 bottom-0 left-0 z-20 border-t border-slate-200 bg-white">
         <div
-          className="mx-auto grid max-w-2xl"
+          className={`mx-auto grid ${containerWidth}`}
           style={{
             gridTemplateColumns: `repeat(${visibleNavItems.length}, minmax(0, 1fr))`,
           }}
@@ -252,7 +263,19 @@ export function AppShell({ title, children }) {
         </div>
       </nav>
 
-      {showShopSettings && (
+      {showSettingsLock && isStrictOwner && (
+        <OwnerPasswordModal
+          title="Owner পাসওয়ার্ড দিয়ে Settings খুলুন"
+          description="দোকানের ধরন, ক্যাটালগ ও UPI সেটিংস বদলাতে আপনার Owner পাসওয়ার্ড দিন।"
+          onConfirm={async () => {
+            setShowSettingsLock(false);
+            setShowShopSettings(true);
+          }}
+          onClose={() => setShowSettingsLock(false)}
+        />
+      )}
+
+      {showShopSettings && isStrictOwner && (
         <ShopSettingsModal
           shop={shop}
           onClose={() => setShowShopSettings(false)}
