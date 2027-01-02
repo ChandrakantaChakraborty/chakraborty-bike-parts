@@ -1810,7 +1810,7 @@ export default function Parts() {
                     )}
                     <input
                       type="number"
-                      min="0.001"
+                      min="0"
                       step={
                         !isPackMode && item.unitType === 'weight' ? '0.001' : '1'
                       }
@@ -1977,7 +1977,7 @@ export default function Parts() {
                     )}
                     <input
                       type="number"
-                      min="0.001"
+                      min="0"
                       step={
                         !isPackMode && orderItem.unitType === 'weight'
                           ? '0.001'
@@ -3240,7 +3240,7 @@ export default function Parts() {
                     )}
                     <input
                       type="number"
-                      min="0.001"
+                      min="0"
                       step={!isOrderPackMode && isWeight ? '0.001' : '1'}
                       placeholder={
                         isOrderPackMode
@@ -3376,7 +3376,7 @@ export default function Parts() {
                 )}
                 <input
                   type="number"
-                  min="0.001"
+                  min="0"
                   step={
                     transferUnitMode !== 'pack' &&
                     transferPart.unitType === 'weight'
