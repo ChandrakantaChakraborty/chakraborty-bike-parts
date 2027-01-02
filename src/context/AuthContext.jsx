@@ -21,7 +21,6 @@ export function normalizeBusinessType(rawType) {
   ) {
     return 'stationery';
   }
-  if (val === 'bike_parts' || val === 'spare_parts') return 'bike_parts';
   return 'bike_parts';
 }
 
@@ -37,6 +36,9 @@ export function buildShopFeatures(shop) {
     businessType,
     fastSelection: Boolean(raw.fast_selection ?? (isGrocery || isStationery)),
     enableWeightBilling: Boolean(raw.enable_weight_billing ?? isGrocery),
+    enablePackBilling: Boolean(
+      raw.enable_pack_billing ?? (isGrocery || isStationery)
+    ),
     enableMechanicRate: Boolean(raw.enable_mechanic_rate ?? isBikeParts),
     enableBikeModel: Boolean(raw.enable_bike_model ?? isBikeParts),
     enableRackLocation: Boolean(
@@ -49,6 +51,14 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [shop, setShop] = useState(null);
+  const [allShops, setAllShops] = useState([]);
+  const [selectedShopId, setSelectedShopId] = useState(() => {
+    try {
+      return localStorage.getItem('ck_active_shop_id') || null;
+    } catch {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState('');
 
@@ -62,18 +72,8 @@ export function AuthProvider({ children }) {
       .single();
 
     if (error) {
-      // Fallback if the features column is not migrated yet in an older environment
-      const { data: fallbackData, error: fallbackError } = await supabase
-        .from('shops')
-        .select('id, slug, name, phone, address, business_type')
-        .eq('id', shopId)
-        .single();
-
-      if (fallbackError) {
-        console.error('Shop fetch error:', fallbackError.message);
-        return null;
-      }
-      return { ...fallbackData, features: {} };
+      console.error('Shop fetch error:', error.message);
+      return null;
     }
 
     return {
@@ -83,6 +83,19 @@ export function AuthProvider({ children }) {
           ? data.features
           : {},
     };
+  }, []);
+
+  const fetchAllShops = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('shops')
+      .select('id, slug, name, phone, address, business_type, features')
+      .order('name', { ascending: true });
+
+    if (!error && Array.isArray(data)) {
+      setAllShops(data);
+      return data;
+    }
+    return [];
   }, []);
 
   const fetchProfile = useCallback(
@@ -98,10 +111,37 @@ export function AuthProvider({ children }) {
         return { profileData: null, shopData: null };
       }
 
-      const shopData = await fetchShop(data?.shop_id);
+      const roleClean = String(data?.role || '').trim().toLowerCase();
+      let targetShopId = data?.shop_id;
+
+      if (roleClean === 'platform_admin') {
+        const shopsList = await fetchAllShops();
+        const savedChoice = localStorage.getItem('ck_active_shop_id');
+        const match = shopsList.find((s) => s.id === savedChoice);
+        targetShopId = match ? match.id : shopsList[0]?.id || data?.shop_id;
+      }
+
+      const shopData = await fetchShop(targetShopId);
       return { profileData: data, shopData };
     },
-    [fetchShop]
+    [fetchShop, fetchAllShops]
+  );
+
+  const switchShop = useCallback(
+    async (targetShopId) => {
+      const roleClean = String(profile?.role || '').trim().toLowerCase();
+      if (roleClean !== 'platform_admin') return;
+
+      const newShop = await fetchShop(targetShopId);
+      if (newShop) {
+        setShop(newShop);
+        setSelectedShopId(targetShopId);
+        try {
+          localStorage.setItem('ck_active_shop_id', targetShopId);
+        } catch {}
+      }
+    },
+    [profile?.role, fetchShop]
   );
 
   const refreshAuth = useCallback(async () => {
@@ -114,7 +154,7 @@ export function AuthProvider({ children }) {
       setProfile(null);
       setShop(null);
       setSession(null);
-      setAuthError('Your account has been deactivated. Contact Super Admin.');
+      setAuthError('Your account has been deactivated. Contact Admin.');
       return;
     }
     if (profileData) setProfile(profileData);
@@ -141,9 +181,7 @@ export function AuthProvider({ children }) {
             setProfile(null);
             setShop(null);
             setSession(null);
-            setAuthError(
-              'Your account has been deactivated. Contact Super Admin.'
-            );
+            setAuthError('Your account has been deactivated. Contact Admin.');
           } else {
             setProfile(profileData);
             setShop(shopData);
@@ -172,7 +210,7 @@ export function AuthProvider({ children }) {
           setProfile(null);
           setShop(null);
           setSession(null);
-          setAuthError('Account inactive. Contact Super Admin.');
+          setAuthError('Account inactive. Contact Admin.');
           setLoading(false);
           return;
         }
@@ -185,11 +223,15 @@ export function AuthProvider({ children }) {
             userId: profileData.id,
             userName: profileData.full_name,
             userRole: profileData.role,
+            shopId: shopData?.id || profileData.shop_id || null,
             actionType: 'LOGIN',
             entityType: 'auth',
             entityId: profileData.id,
-            description: `${profileData.full_name} (${profileData.role}) signed in`,
-            metadata: { platform: navigator.userAgent.slice(0, 120) },
+            description: `${profileData.full_name} (${profileData.role}) signed in to ${shopData?.name || 'Shop'}`,
+            metadata: {
+              platform: navigator.userAgent.slice(0, 140),
+              screen: `${window.innerWidth}x${window.innerHeight}`,
+            },
           });
         }
       } else {
@@ -226,6 +268,7 @@ export function AuthProvider({ children }) {
         userId: profile.id,
         userName: profile.full_name,
         userRole: profile.role,
+        shopId: shop?.id || profile.shop_id || null,
         actionType: 'LOGOUT',
         entityType: 'auth',
         entityId: profile.id,
@@ -242,7 +285,6 @@ export function AuthProvider({ children }) {
   const toggleSimpleMode = async () => {
     if (!profile) return;
     const nextValue = !profile.simple_mode;
-
     setProfile((prev) => ({ ...prev, simple_mode: nextValue }));
 
     const { error } = await supabase
@@ -259,12 +301,17 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const shopId = profile?.shop_id || shop?.id || null;
+  const roleClean = String(profile?.role || '').trim().toLowerCase();
+  const isPlatformAdmin = roleClean === 'platform_admin';
+  const isOwner = roleClean === 'owner' || isPlatformAdmin;
+  const isManager = roleClean === 'super_admin';
+
+  const shopId = isPlatformAdmin
+    ? shop?.id || selectedShopId || profile?.shop_id || null
+    : profile?.shop_id || shop?.id || null;
+
   const businessType = normalizeBusinessType(shop?.business_type);
   const shopFeatures = buildShopFeatures(shop);
-  const role = profile?.role || 'staff';
-  const isSuperAdmin = role === 'super_admin';
-  const isOwner = role === 'super_admin' || role === 'owner';
   const simpleMode = Boolean(profile?.simple_mode);
 
   return (
@@ -274,11 +321,14 @@ export function AuthProvider({ children }) {
         profile,
         shop,
         shopId,
+        allShops,
+        switchShop,
         businessType,
         shopFeatures,
-        role,
-        isSuperAdmin,
+        role: roleClean || 'staff',
+        isPlatformAdmin,
         isOwner,
+        isManager,
         simpleMode,
         loading,
         authError,
