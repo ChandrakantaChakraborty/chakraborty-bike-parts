@@ -127,7 +127,13 @@ function getPackMeta(item) {
   return { packUnit, packSize, packPrice };
 }
 
-function CatalogWeightPriceModal({ item, showPrices, onClose, onConfirm }) {
+function CatalogWeightPriceModal({
+  item,
+  showPrices,
+  showStockQty,
+  onClose,
+  onConfirm,
+}) {
   const rate = Math.max(0, Number(item?.retail_price || 0));
   const maxStock = Number(item?.stock_qty ?? 0);
   const [kgInput, setKgInput] = useState('1');
@@ -188,6 +194,10 @@ function CatalogWeightPriceModal({ item, showPrices, onClose, onConfirm }) {
     onConfirm({ kg: finalKg, unitPrice: rate });
   };
 
+  const subParts = [];
+  if (showPrices && rate > 0) subParts.push(`দর: ₹${rate}/kg`);
+  if (showStockQty) subParts.push(`স্টক: ${formatQty(maxStock)} kg`);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
       <form
@@ -199,10 +209,9 @@ function CatalogWeightPriceModal({ item, showPrices, onClose, onConfirm }) {
             <Scale className="h-5 w-5 text-amber-400" />
             <div>
               <h3 className="text-base font-bold text-white">{item?.name}</h3>
-              <p className="text-xs text-slate-400">
-                {showPrices && rate > 0 ? `দর: ₹${rate}/kg • ` : ''}
-                স্টক: {formatQty(maxStock)} kg
-              </p>
+              {subParts.length > 0 && (
+                <p className="text-xs text-slate-400">{subParts.join(' • ')}</p>
+              )}
             </div>
           </div>
           <button
@@ -386,6 +395,7 @@ export default function CustomerCatalog() {
       catalogEnabled: raw.catalog_enabled !== false,
       catalogOrdersEnabled: raw.catalog_orders_enabled !== false,
       catalogShowPrices: raw.catalog_show_prices !== false,
+      catalogShowStockQty: Boolean(raw.catalog_show_stock_qty),
       advanceMode: ['off', 'min_amount', 'all'].includes(
         raw.catalog_advance_mode
       )
@@ -890,7 +900,6 @@ export default function CustomerCatalog() {
     }
   }
 
-  // খালি /catalog (কোনো দোকানের লিংক ছাড়া) — খিচুড়ি না করে দোকান বাছার স্ক্রিন
   if (!queryShopParam && !authShopId) {
     return (
       <div className="min-h-screen bg-slate-950 px-4 py-10 text-slate-100">
@@ -945,7 +954,6 @@ export default function CustomerCatalog() {
     );
   }
 
-  // যদি Owner ক্যাটালগ বন্ধ করে রাখে
   if (activeShop && !shopFeatures.catalogEnabled) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
@@ -1155,6 +1163,9 @@ export default function CustomerCatalog() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {filtered.map((item) => {
                 const qty = Number(item.stock_qty ?? 0);
+                const canShowQty =
+                  shopFeatures.catalogShowStockQty ||
+                  Boolean(item.show_stock_in_catalog);
                 const isWeight =
                   shopFeatures.enableWeightBilling &&
                   item.unit_type === 'weight';
@@ -1194,13 +1205,17 @@ export default function CustomerCatalog() {
                           </span>
                         ) : isLow ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                            <AlertTriangle className="h-3.5 w-3.5" /> মাত্র{' '}
-                            {formatQty(qty)}
-                            {isWeight ? ' kg' : 'টি'} বাকি
+                            <AlertTriangle className="h-3.5 w-3.5" />{' '}
+                            {canShowQty
+                              ? `মাত্র ${formatQty(qty)}${isWeight ? ' kg' : 'টি'} বাকি`
+                              : 'Low Stock'}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
-                            <PackageCheck className="h-3.5 w-3.5" /> In Stock
+                            <PackageCheck className="h-3.5 w-3.5" />{' '}
+                            {canShowQty
+                              ? `স্টক: ${formatQty(qty)}${isWeight ? ' kg' : ' pcs'}`
+                              : 'In Stock'}
                           </span>
                         )}
                       </div>
@@ -1558,6 +1573,10 @@ export default function CustomerCatalog() {
         <CatalogWeightPriceModal
           item={weightItem}
           showPrices={shopFeatures.catalogShowPrices}
+          showStockQty={
+            shopFeatures.catalogShowStockQty ||
+            Boolean(weightItem.show_stock_in_catalog)
+          }
           onClose={() => setWeightItem(null)}
           onConfirm={handleConfirmWeightItem}
         />
