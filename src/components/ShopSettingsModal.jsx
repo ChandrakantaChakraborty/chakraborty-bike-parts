@@ -120,6 +120,7 @@ function getInitialSettings(shop, typeKey) {
     catalog_enabled: saved.catalog_enabled !== false,
     catalog_orders_enabled: saved.catalog_orders_enabled !== false,
     catalog_show_prices: saved.catalog_show_prices !== false,
+    catalog_show_stock_qty: Boolean(saved.catalog_show_stock_qty),
 
     catalog_advance_mode: ['off', 'min_amount', 'all'].includes(
       saved.catalog_advance_mode
@@ -408,7 +409,32 @@ export default function ShopSettingsModal({ shop, onClose, onSaved }) {
                     ক্যাটালগে দাম দেখান
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    বন্ধ করলে দামের জায়গায় &ldquo;ফোনে জেনে নিন&rdquo; দেখাবে।
+                    চালু থাকলে কাস্টমার দাম ও <strong>₹ → ওজন</strong> ক্যালকুলেটর দেখবে।
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 ${
+                  settings.catalog_show_stock_qty
+                    ? 'border-amber-300 bg-amber-50/60'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.catalog_show_stock_qty)}
+                  onChange={() => handleToggle('catalog_show_stock_qty')}
+                  className="mt-0.5 h-4 w-4 accent-amber-600"
+                />
+                <div>
+                  <p className="text-xs font-bold text-slate-900">
+                    ক্যাটালগে সব আইটেমের সঠিক স্টক সংখ্যা দেখান
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    বন্ধ রাখাই ভালো—তাহলে শুধু <strong>In Stock / Low Stock</strong> দেখাবে।
+                    নির্দিষ্ট কোনো আইটেমে দেখাতে চাইলে <strong>Stock/Parts</strong> ফর্মে
+                    আলাদা টিক দিতে পারবেন।
                   </p>
                 </div>
               </label>
