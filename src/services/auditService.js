@@ -22,19 +22,23 @@ export const APP_SECTIONS_MAP = [
     tab: 'POS Bill',
     file: 'src/pages/PosBilling.jsx',
     features: [
-      'Retail / Mechanic rate toggle',
+      'Retail / Mechanic rate toggle (per shop)',
       'Barcode / QR camera scan & search',
-      'Cart quantity controls',
-      'Customer / Mechanic name',
-      'Customer phone box (shown whenever Due / partial due exists)',
+      'Cart quantity controls (pcs / kg / pack)',
+      'Customer / Mechanic name & phone suggestions',
       'Cash / UPI / Due payment & partial paid input',
+      'WhatsApp (text/PDF/PNG) & Thermal Print',
     ],
   },
   {
     route: '/inventory',
-    tab: 'Parts',
+    tab: 'Stock / Parts',
     file: 'src/pages/Parts.jsx',
-    features: ['Spare parts CRUD', 'Cost price & retail/mechanic rates', 'Stock levels'],
+    features: [
+      'Item CRUD (piece / weight / pack)',
+      'Cost price & retail/mechanic rates',
+      'Shop & Godown stock management',
+    ],
   },
   {
     route: '/blind-audit',
@@ -61,7 +65,7 @@ export const APP_SECTIONS_MAP = [
     features: [
       'AI Auditor chat & profit/cost snapshot',
       'Customer-grouped & date-wise Due Ledger with sort & search',
-      'Per-date dropdown for purchased parts, totals & due',
+      'Per-date dropdown for purchased items, totals & due',
       'Partial/full due settlement (FIFO or per-bill) & save',
     ],
   },
@@ -100,6 +104,12 @@ function formatDateLabel(dateInput) {
   });
 }
 
+function formatQty(val) {
+  const num = Number(val || 0);
+  if (!Number.isFinite(num)) return '0';
+  return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(3)));
+}
+
 function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
   const customerName =
     bill.customer_name ||
@@ -135,10 +145,10 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
     billItems.length > 0
       ? billItems
           .map((it) => {
-            const name = it.part_name || it.name || `Part #${it.part_id}`;
+            const name = it.part_name || it.name || `Item #${it.part_id}`;
             const qty = Number(it.qty ?? it.quantity ?? 1) || 1;
             const unitPrice = Number(it.unit_price ?? it.price ?? 0) || 0;
-            return `${name} × ${qty}${unitPrice ? ` (₹${unitPrice})` : ''}`;
+            return `${name} × ${formatQty(qty)}${unitPrice ? ` (₹${unitPrice})` : ''}`;
           })
           .join(', ')
       : '-';
@@ -166,10 +176,11 @@ function pickCustomerInfo(bill = {}, itemsByBillId = new Map()) {
   };
 }
 
-async function resolveActor({ userId, userName, userRole }) {
+async function resolveActor({ userId, userName, userRole, shopId }) {
   let resolvedId = userId ?? null;
   let resolvedName = userName ?? null;
   let resolvedRole = userRole ?? null;
+  let resolvedShopId = shopId ?? null;
 
   try {
     if (!resolvedId) {
@@ -187,7 +198,7 @@ async function resolveActor({ userId, userName, userRole }) {
       }
     }
 
-    if (resolvedId && (!resolvedName || !resolvedRole)) {
+    if (resolvedId && (!resolvedName || !resolvedRole || !resolvedShopId)) {
       const { data: profile } = await supabase
         .from('profiles')
         .select('*')
@@ -203,6 +214,7 @@ async function resolveActor({ userId, userName, userRole }) {
           profile.email ||
           null;
         resolvedRole = resolvedRole || profile.role || null;
+        resolvedShopId = resolvedShopId || profile.shop_id || null;
       }
     }
   } catch (_) {}
@@ -211,6 +223,7 @@ async function resolveActor({ userId, userName, userRole }) {
     userId: resolvedId,
     userName: resolvedName || 'Unknown User',
     userRole: normalizeRole(resolvedRole),
+    shopId: resolvedShopId,
   };
 }
 
@@ -218,6 +231,7 @@ export async function recordActivityLog({
   userId = null,
   userName = null,
   userRole = null,
+  shopId = null,
   actionType,
   entityType = 'system',
   entityId = null,
@@ -226,8 +240,13 @@ export async function recordActivityLog({
 }) {
   if (!actionType) return { ok: false, error: 'Missing actionType' };
 
-  const actor = await resolveActor({ userId, userName, userRole });
   const metaObj = metadata && typeof metadata === 'object' ? metadata : {};
+  const actor = await resolveActor({
+    userId,
+    userName,
+    userRole,
+    shopId: shopId || metaObj.shop_id || metaObj.shopId || null,
+  });
 
   const customerName =
     metaObj.customer_name ||
@@ -242,6 +261,7 @@ export async function recordActivityLog({
 
   const safeMetadata = {
     ...metaObj,
+    ...(actor.shopId ? { shop_id: actor.shopId } : {}),
     ...(customerName ? { customer_name: customerName } : {}),
     ...(customerPhone ? { customer_phone: customerPhone } : {}),
     logged_at: new Date().toISOString(),
@@ -296,6 +316,11 @@ export async function logActivity(action, details = {}) {
       userId: detailObj.userId ?? detailObj.user_id ?? null,
       userName: detailObj.userName ?? detailObj.user_name ?? null,
       userRole: detailObj.userRole ?? detailObj.user_role ?? null,
+      shopId:
+        detailObj.shopId ??
+        detailObj.shop_id ??
+        detailObj.metadata?.shop_id ??
+        null,
       actionType: action,
       entityType: detailObj.entityType ?? detailObj.entity_type ?? 'app',
       entityId: detailObj.entityId ?? detailObj.entity_id ?? null,
@@ -308,19 +333,27 @@ export async function logActivity(action, details = {}) {
   }
 }
 
-export async function getRecentActivityLogs(limit = 50) {
+export async function getRecentActivityLogs(limit = 50, shopId = null) {
   const { data, error } = await supabase
     .from('activity_logs')
     .select('*')
     .order('created_at', { ascending: false })
-    .limit(limit);
+    .limit(shopId ? Math.max(limit * 3, 150) : limit);
 
   if (error) {
     console.error('Failed to fetch activity logs:', error.message);
     return [];
   }
 
-  return data || [];
+  const rows = data || [];
+  if (!shopId) return rows.slice(0, limit);
+
+  return rows
+    .filter((r) => {
+      const rowShop = r.shop_id || r.metadata?.shop_id || null;
+      return String(rowShop || '') === String(shopId);
+    })
+    .slice(0, limit);
 }
 
 export function sortDueEntries(entries = [], sortBy = 'highest') {
@@ -456,12 +489,22 @@ export function groupDueEntriesByCustomer(entries = [], sortBy = 'highest') {
   return groups.sort((a, b) => (b.totalDue || 0) - (a.totalDue || 0));
 }
 
-export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
-  const { data: bills, error } = await supabase
+export async function getDueLedger({
+  sortBy = 'highest',
+  search = '',
+  shopId = null,
+} = {}) {
+  let queryBills = supabase
     .from('bills')
     .select('*')
     .order('created_at', { ascending: false })
     .limit(300);
+
+  if (shopId) {
+    queryBills = queryBills.eq('shop_id', shopId);
+  }
+
+  const { data: bills, error } = await queryBills;
 
   if (error) {
     console.error('Failed to fetch due ledger:', error.message);
@@ -472,10 +515,13 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
   const itemsByBillId = new Map();
 
   if (billIds.length > 0) {
-    const { data: items, error: itemsErr } = await supabase
+    let itemsQuery = supabase
       .from('bill_items')
       .select('bill_id, part_id, part_name, qty, unit_price, line_total')
       .in('bill_id', billIds);
+    if (shopId) itemsQuery = itemsQuery.eq('shop_id', shopId);
+
+    const { data: items, error: itemsErr } = await itemsQuery;
 
     if (!itemsErr && Array.isArray(items)) {
       for (const it of items) {
@@ -504,7 +550,9 @@ export async function getDueLedger({ sortBy = 'highest', search = '' } = {}) {
 
   const sortedItems = sortDueEntries(dueItems, sortBy);
   const customers = groupDueEntriesByCustomer(dueItems, sortBy);
-  const totalDue = sortedItems.reduce((sum, item) => sum + item.dueAmount, 0);
+  const totalDue = Number(
+    sortedItems.reduce((sum, item) => sum + item.dueAmount, 0).toFixed(2)
+  );
 
   return {
     items: sortedItems,
@@ -517,17 +565,17 @@ export async function settleDuePayment({
   billId,
   amountPaidNow,
   paymentMethod = 'cash',
+  shopId = null,
 }) {
   const payAmt = Number(amountPaidNow);
   if (!billId || !Number.isFinite(payAmt) || payAmt <= 0) {
     return { ok: false, error: 'সঠিক শোধের পরিমাণ দিন।' };
   }
 
-  const { data: bill, error: fetchErr } = await supabase
-    .from('bills')
-    .select('*')
-    .eq('id', billId)
-    .single();
+  let fetchQ = supabase.from('bills').select('*').eq('id', billId);
+  if (shopId) fetchQ = fetchQ.eq('shop_id', shopId);
+
+  const { data: bill, error: fetchErr } = await fetchQ.single();
 
   if (fetchErr || !bill) {
     return { ok: false, error: fetchErr?.message || 'বিল পাওয়া যায়নি।' };
@@ -552,22 +600,22 @@ export async function settleDuePayment({
     payment_method: nextDue === 0 ? paymentMethod : bill.payment_method || 'due',
   };
 
-  const { data: updated, error: updErr } = await supabase
-    .from('bills')
-    .update(updatePayload)
-    .eq('id', billId)
-    .select()
-    .single();
+  let updQ = supabase.from('bills').update(updatePayload).eq('id', billId);
+  if (shopId) updQ = updQ.eq('shop_id', shopId);
+
+  const { data: updated, error: updErr } = await updQ.select().single();
 
   if (updErr) {
     return { ok: false, error: updErr.message };
   }
 
   await logActivity('SETTLE_DUE', {
+    shopId: shopId || bill.shop_id || null,
     entityType: 'bills',
     entityId: billId,
     description: `Due settled ₹${appliedPay} on ${bill.bill_number || `#${billId}`} via ${paymentMethod.toUpperCase()}. Remaining due: ₹${nextDue}`,
     metadata: {
+      shop_id: shopId || bill.shop_id || null,
       bill_number: bill.bill_number || billId,
       customer_name: bill.customer_name || 'Walk-in Customer',
       customer_phone: bill.customer_phone || '-',
@@ -584,6 +632,7 @@ export async function settleCustomerDuePayment({
   entries = [],
   amountPaidNow,
   paymentMethod = 'cash',
+  shopId = null,
 }) {
   const payAmt = Number(amountPaidNow);
   if (!Array.isArray(entries) || entries.length === 0) {
@@ -593,7 +642,6 @@ export async function settleCustomerDuePayment({
     return { ok: false, error: 'সঠিক শোধের পরিমাণ দিন।' };
   }
 
-  // Oldest bill first (FIFO)
   const ordered = [...entries].sort(
     (a, b) =>
       new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
@@ -612,6 +660,7 @@ export async function settleCustomerDuePayment({
       billId: entry.billId,
       amountPaidNow: chunk,
       paymentMethod,
+      shopId,
     });
 
     if (!res.ok) {
@@ -638,30 +687,35 @@ export async function settleCustomerDuePayment({
   };
 }
 
-export async function fetchAuditSnapshot(dueSortBy = 'highest') {
-  const [partsRes, billsRes, billItemsRes, logsRes] = await Promise.all([
-    supabase
-      .from('parts')
-      .select(
-        'id, part_name, sku, part_number, current_stock, stock_qty, cost_price, purchase_price, retail_mrp, retail_price, mechanic_rate, mechanic_price'
-      ),
-    supabase
-      .from('bills')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    supabase.from('bill_items').select('*').limit(500),
-    supabase
-      .from('activity_logs')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100),
+export async function fetchAuditSnapshot(dueSortBy = 'highest', shopId = null) {
+  let partsQ = supabase
+    .from('parts')
+    .select(
+      'id, part_name, sku, part_number, current_stock, stock_qty, godown_stock, cost_price, purchase_price, retail_mrp, retail_price, mechanic_rate, mechanic_price'
+    );
+  let billsQ = supabase
+    .from('bills')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  let itemsQ = supabase.from('bill_items').select('*').limit(500);
+
+  if (shopId) {
+    partsQ = partsQ.eq('shop_id', shopId);
+    billsQ = billsQ.eq('shop_id', shopId);
+    itemsQ = itemsQ.eq('shop_id', shopId);
+  }
+
+  const [partsRes, billsRes, billItemsRes, logs] = await Promise.all([
+    partsQ,
+    billsQ,
+    itemsQ,
+    getRecentActivityLogs(100, shopId),
   ]);
 
   const parts = partsRes.data || [];
   const bills = billsRes.data || [];
   const billItems = billItemsRes.data || [];
-  const logs = logsRes.data || [];
 
   const costMap = new Map();
   for (const p of parts) {
@@ -706,7 +760,9 @@ export async function fetchAuditSnapshot(dueSortBy = 'highest') {
     dueSortBy
   );
   const groupedDueCustomers = groupDueEntriesByCustomer(dueLedger, dueSortBy);
-  const totalDue = dueLedger.reduce((sum, item) => sum + item.dueAmount, 0);
+  const totalDue = Number(
+    dueLedger.reduce((sum, item) => sum + item.dueAmount, 0).toFixed(2)
+  );
 
   return {
     appSectionsMap: APP_SECTIONS_MAP,
