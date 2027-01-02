@@ -14,6 +14,7 @@ import {
   LogOut,
   Type,
   Settings,
+  Store,
 } from 'lucide-react';
 
 function getBusinessBadge(businessType) {
@@ -36,8 +37,12 @@ export function AppShell({ title, children }) {
   const {
     profile,
     shop,
+    allShops,
+    switchShop,
     businessType,
     isOwner,
+    isManager,
+    isPlatformAdmin,
     role,
     logout,
     signOut,
@@ -56,16 +61,16 @@ export function AppShell({ title, children }) {
     };
   }, [largeFont]);
 
-  const roleText = String(profile?.role || role || '').toLowerCase();
-  const isStrictOwner = roleText === 'owner';
-  const isManager = roleText === 'super_admin';
-  const ownerAccess =
-    Boolean(isOwner) || ['owner', 'admin', 'super_admin'].includes(roleText);
-  const roleBadgeLabel = isStrictOwner
+  const isStrictOwner = role === 'owner' || isPlatformAdmin;
+  const roleBadgeLabel = isPlatformAdmin
+    ? 'Super Admin'
+    : isStrictOwner
     ? 'Owner'
     : isManager
-      ? 'Manager'
-      : 'Staff';
+    ? 'Manager'
+    : 'Staff';
+
+  const ownerAccess = isOwner || isManager || isPlatformAdmin;
   const lockActive = ownerAccess && Boolean(auditLocked);
 
   const isWidePos = pathname === '/pos';
@@ -88,9 +93,7 @@ export function AppShell({ title, children }) {
         Promise.resolve().then(() => signOutFn?.()),
         new Promise((resolve) => setTimeout(resolve, 1200)),
       ]);
-    } catch {
-      // Ignore network or Supabase sign-out errors so local cleanup still runs.
-    }
+    } catch {}
 
     try {
       Object.keys(localStorage).forEach((key) => {
@@ -98,15 +101,8 @@ export function AppShell({ title, children }) {
           localStorage.removeItem(key);
         }
       });
-    } catch {
-      // Ignore storage access errors in restricted WebViews.
-    }
-
-    try {
       sessionStorage.clear();
-    } catch {
-      // Ignore storage access errors in restricted WebViews.
-    }
+    } catch {}
 
     window.location.replace('/login');
   };
@@ -116,9 +112,7 @@ export function AppShell({ title, children }) {
       try {
         await refreshAuth();
         return;
-      } catch {
-        // Fallback to reload if refreshAuth fails.
-      }
+      } catch {}
     }
     window.location.reload();
   };
@@ -154,9 +148,26 @@ export function AppShell({ title, children }) {
         >
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
-                {shopDisplayName}
-              </p>
+              {isPlatformAdmin && allShops?.length > 1 ? (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-purple-300 bg-purple-50 px-2 py-0.5">
+                  <Store className="h-3 w-3 text-purple-700" />
+                  <select
+                    value={shop?.id || ''}
+                    onChange={(e) => switchShop(e.target.value)}
+                    className="bg-transparent text-xs font-bold text-purple-900 outline-none cursor-pointer"
+                  >
+                    {allShops.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <p className="truncate text-xs font-extrabold tracking-wide text-blue-700">
+                  {shopDisplayName}
+                </p>
+              )}
               <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
                 {verticalMeta.label}
               </span>
@@ -170,7 +181,7 @@ export function AppShell({ title, children }) {
               </span>
             </div>
             <p className="truncate text-xs text-slate-500">
-              {profile?.full_name || 'User'}
+              {profile?.full_name || profile?.email || 'User'}
             </p>
           </div>
 
@@ -179,7 +190,7 @@ export function AppShell({ title, children }) {
               <button
                 type="button"
                 onClick={() => setShowSettingsLock(true)}
-                title="দোকানের সব সেটিংস (Owner পাসওয়ার্ড সুরক্ষিত)"
+                title="দোকানের সব সেটিংস"
                 aria-label="Settings"
                 className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
               >
@@ -238,7 +249,7 @@ export function AppShell({ title, children }) {
                   type="button"
                   disabled
                   aria-disabled="true"
-                  title="অডিট জমা না দেওয়া পর্যন্ত লকড"
+                  title="অডিট জমা না দেওয়া পর্যন্ত লকড"
                   className="flex flex-col items-center justify-center py-2 text-xs font-semibold text-slate-400 opacity-50 cursor-not-allowed"
                 >
                   <Icon className="mb-0.5 h-5 w-5" />
@@ -266,7 +277,7 @@ export function AppShell({ title, children }) {
       {showSettingsLock && isStrictOwner && (
         <OwnerPasswordModal
           title="Owner পাসওয়ার্ড দিয়ে Settings খুলুন"
-          description="দোকানের ধরন, ক্যাটালগ ও UPI সেটিংস বদলাতে আপনার Owner পাসওয়ার্ড দিন।"
+          description="দোকানের ধরন, ক্যাটালগ ও UPI সেটিংস বদলাতে আপনার পাসওয়ার্ড দিন।"
           onConfirm={async () => {
             setShowSettingsLock(false);
             setShowShopSettings(true);
