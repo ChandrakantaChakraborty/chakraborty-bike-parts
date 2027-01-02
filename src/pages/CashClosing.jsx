@@ -70,10 +70,11 @@ function isMissingColumnError(err) {
 }
 
 export default function CashClosing() {
-  const { profile, isOwner } = useAuth();
+  const { profile, shop, shopId: authShopId } = useAuth();
+  const shopId = authShopId || profile?.shop_id || shop?.id || null;
   const rawRole = String(profile?.role || '').toLowerCase();
 
-  const isStrictOwner = rawRole === 'owner' || Boolean(isOwner);
+  const isStrictOwner = rawRole === 'owner';
   const isPrivilegedViewer =
     isStrictOwner || rawRole === 'super_admin' || rawRole === 'admin';
 
@@ -102,8 +103,8 @@ export default function CashClosing() {
   const [ownerOverrideUnlocked, setOwnerOverrideUnlocked] = useState(false);
 
   const [cashBillsTotal, setCashBillsTotal] = useState(0);
-  const [cashDueReceivedTotal, setCashDueReceivedTotal] = useState(0);
-  const [cashExpenseTotal, setCashExpenseTotal] = useState(0);
+  const [cashDueReceivedTotal] = useState(0);
+  const [cashExpenseTotal] = useState(0);
   const [upiTotal, setUpiTotal] = useState(0);
   const [dueTotal, setDueTotal] = useState(0);
 
@@ -133,9 +134,12 @@ export default function CashClosing() {
 
   const writeClosingRecord = useCallback(
     async (existingId, payload) => {
+      const scopedPayload = {
+        ...payload,
+        ...(shopId ? { shop_id: shopId } : {}),
+      };
       const candidates = [
-        payload,
-        // Drop optional columns if schema cache doesn't have them
+        scopedPayload,
         (() => {
           const {
             expected_cash: _e,
@@ -144,33 +148,34 @@ export default function CashClosing() {
             drawer_mode: _d,
             user_name: _u,
             ...rest
-          } = payload;
+          } = scopedPayload;
           return rest;
         })(),
-        // Minimal safe payload
         {
-          [dateColName]: payload[dateColName],
-          user_id: payload.user_id,
-          opening_cash: payload.opening_cash,
-          system_expected_cash: payload.system_expected_cash,
-          ...(payload.closing_cash !== undefined
-            ? { closing_cash: payload.closing_cash }
+          ...(shopId ? { shop_id: shopId } : {}),
+          [dateColName]: scopedPayload[dateColName],
+          user_id: scopedPayload.user_id,
+          opening_cash: scopedPayload.opening_cash,
+          system_expected_cash: scopedPayload.system_expected_cash,
+          ...(scopedPayload.closing_cash !== undefined
+            ? { closing_cash: scopedPayload.closing_cash }
             : {}),
-          ...(payload.final_cash !== undefined
-            ? { final_cash: payload.final_cash }
+          ...(scopedPayload.final_cash !== undefined
+            ? { final_cash: scopedPayload.final_cash }
             : {}),
-          status: payload.status,
+          status: scopedPayload.status,
         },
       ];
 
       let lastErr = null;
       for (const candidate of candidates) {
-        const res = existingId
-          ? await supabase
-              .from('cash_closings')
-              .update(candidate)
-              .eq('id', existingId)
-          : await supabase.from('cash_closings').insert([candidate]);
+        let query = existingId
+          ? supabase.from('cash_closings').update(candidate).eq('id', existingId)
+          : supabase.from('cash_closings').insert([candidate]);
+        if (existingId && shopId) {
+          query = query.eq('shop_id', shopId);
+        }
+        const res = await query;
 
         if (!res.error) return;
         lastErr = res.error;
@@ -180,17 +185,27 @@ export default function CashClosing() {
       }
       throw lastErr;
     },
-    [dateColName]
+    [dateColName, shopId]
   );
 
   const computeCashBreakdownForDate = useCallback(
     async (dateVal, activeMode, accountId) => {
+      if (!shopId) {
+        return {
+          cashSales: 0,
+          cashDueReceived: 0,
+          cashExpense: 0,
+          upiSum: 0,
+          dueSum: 0,
+        };
+      }
       const fromIso = `${dateVal}T00:00:00`;
       const toIso = `${dateVal}T23:59:59.999`;
 
       let billsQuery = supabase
         .from('bills')
         .select('payment_method, paid_amount, due_amount, created_by')
+        .eq('shop_id', shopId)
         .gte('created_at', fromIso)
         .lte('created_at', toIso);
 
@@ -216,66 +231,15 @@ export default function CashClosing() {
         dueSum += due;
       }
 
-      let cashDueReceived = 0;
-      try {
-        const { data: dueRows, error: dueErr } = await supabase
-          .from('due_payments')
-          .select('amount, payment_method, collected_by, created_by, received_by')
-          .gte('created_at', fromIso)
-          .lte('created_at', toIso);
-
-        if (!dueErr && Array.isArray(dueRows)) {
-          for (const row of dueRows) {
-            const collector =
-              row.collected_by || row.received_by || row.created_by;
-            if (
-              activeMode === 'separate' &&
-              accountId &&
-              collector !== accountId
-            ) {
-              continue;
-            }
-            if (isCashPayment(row.payment_method)) {
-              cashDueReceived += Number(row.amount || 0);
-            }
-          }
-        }
-      } catch {
-        // Optional table fallback
-      }
-
-      let cashExpense = 0;
-      try {
-        const { data: expRows, error: expErr } = await supabase
-          .from('expenses')
-          .select('amount, payment_method, created_by, user_id')
-          .gte('created_at', fromIso)
-          .lte('created_at', toIso);
-
-        if (!expErr && Array.isArray(expRows)) {
-          for (const row of expRows) {
-            const actor = row.created_by || row.user_id;
-            if (activeMode === 'separate' && accountId && actor !== accountId) {
-              continue;
-            }
-            if (isCashPayment(row.payment_method || 'cash')) {
-              cashExpense += Number(row.amount || 0);
-            }
-          }
-        }
-      } catch {
-        // Optional table fallback
-      }
-
       return {
         cashSales: Number(cashSales.toFixed(2)),
-        cashDueReceived: Number(cashDueReceived.toFixed(2)),
-        cashExpense: Number(cashExpense.toFixed(2)),
+        cashDueReceived: 0,
+        cashExpense: 0,
         upiSum: Number(upiSum.toFixed(2)),
         dueSum: Number(dueSum.toFixed(2)),
       };
     },
-    []
+    [shopId]
   );
 
   const expectedCash = useMemo(() => {
@@ -306,9 +270,14 @@ export default function CashClosing() {
 
   const fetchClosingForDate = useCallback(
     async (dateVal, activeMode, isPriv, userId) => {
+      if (!shopId) return { row: null, allRows: [], colName: 'close_date' };
       const candidates = ['close_date', 'closing_date', 'shift_date'];
       for (const col of candidates) {
-        let q = supabase.from('cash_closings').select('*').eq(col, dateVal);
+        let q = supabase
+          .from('cash_closings')
+          .select('*')
+          .eq('shop_id', shopId)
+          .eq(col, dateVal);
         if (activeMode === 'separate' && !isPriv) {
           q = q.eq('user_id', userId);
         }
@@ -331,28 +300,35 @@ export default function CashClosing() {
       }
       return { row: null, allRows: [], colName: 'close_date' };
     },
-    []
+    [shopId]
   );
 
-  const loadPersonalHistory = useCallback(async (userId) => {
-    if (!userId) return;
-    const candidates = ['close_date', 'closing_date', 'shift_date'];
-    for (const col of candidates) {
-      const { data, error: hErr } = await supabase
-        .from('cash_closings')
-        .select('*')
-        .eq('user_id', userId)
-        .order(col, { ascending: false })
-        .limit(60);
-      if (!hErr) {
-        setMyHistoryRows(data || []);
-        return;
+  const loadPersonalHistory = useCallback(
+    async (userId) => {
+      if (!userId || !shopId) return;
+      const candidates = ['close_date', 'closing_date', 'shift_date'];
+      for (const col of candidates) {
+        const { data, error: hErr } = await supabase
+          .from('cash_closings')
+          .select('*')
+          .eq('shop_id', shopId)
+          .eq('user_id', userId)
+          .order(col, { ascending: false })
+          .limit(60);
+        if (!hErr) {
+          setMyHistoryRows(data || []);
+          return;
+        }
       }
-    }
-  }, []);
+    },
+    [shopId]
+  );
 
   const loadCashData = useCallback(async () => {
-    if (!profile?.id) return;
+    if (!profile?.id || !shopId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
 
@@ -360,6 +336,7 @@ export default function CashClosing() {
       const { data: shiftRows } = await supabase
         .from('shop_shifts')
         .select('id, shift_date, drawer_mode, status')
+        .eq('shop_id', shopId)
         .eq('shift_date', closeDate)
         .order('id', { ascending: false })
         .limit(1);
@@ -389,8 +366,6 @@ export default function CashClosing() {
       );
 
       setCashBillsTotal(breakdown.cashSales);
-      setCashDueReceivedTotal(breakdown.cashDueReceived);
-      setCashExpenseTotal(breakdown.cashExpense);
       setUpiTotal(breakdown.upiSum);
       setDueTotal(breakdown.dueSum);
 
@@ -415,6 +390,7 @@ export default function CashClosing() {
     }
   }, [
     profile?.id,
+    shopId,
     closeDate,
     isPrivilegedViewer,
     fetchClosingForDate,
@@ -455,7 +431,7 @@ export default function CashClosing() {
       setError('শুধু আজকের তারিখের ড্রয়ার মোড পরিবর্তন করা যাবে।');
       return;
     }
-    if (!isStrictOwner || modeSaving) return;
+    if (!isStrictOwner || modeSaving || !shopId) return;
 
     const nextMode = drawerMode === 'separate' ? 'shared' : 'separate';
     setModeSaving(true);
@@ -466,6 +442,7 @@ export default function CashClosing() {
       const { data: existingRows, error: findErr } = await supabase
         .from('shop_shifts')
         .select('id, status')
+        .eq('shop_id', shopId)
         .eq('shift_date', todayIso)
         .order('id', { ascending: false })
         .limit(1);
@@ -480,11 +457,13 @@ export default function CashClosing() {
             drawer_mode: nextMode,
             status: existingShift.status || 'OPEN',
           })
-          .eq('id', existingShift.id);
+          .eq('id', existingShift.id)
+          .eq('shop_id', shopId);
         if (updErr) throw updErr;
       } else {
         const { error: insErr } = await supabase.from('shop_shifts').insert([
           {
+            shop_id: shopId,
             shift_date: todayIso,
             drawer_mode: nextMode,
             status: 'OPEN',
@@ -499,6 +478,7 @@ export default function CashClosing() {
         userId: profile?.id,
         userName: currentUserName,
         userRole: profile?.role,
+        shopId,
         actionType: 'DRAWER_MODE_CHANGE',
         entityType: 'shop_shifts',
         entityId: existingShift?.id || todayIso,
@@ -566,7 +546,7 @@ export default function CashClosing() {
   };
 
   const handleSaveOpeningCash = async () => {
-    if (!isToday) {
+    if (!isToday || !shopId) {
       setError('শুধু আজকের তারিখের Opening Cash সেভ করা যাবে।');
       return;
     }
@@ -584,6 +564,7 @@ export default function CashClosing() {
 
     try {
       const payload = {
+        shop_id: shopId,
         [dateColName]: todayIso,
         user_id: profile?.id,
         user_name: currentUserName,
@@ -601,6 +582,7 @@ export default function CashClosing() {
         userId: profile?.id,
         userName: currentUserName,
         userRole: profile?.role,
+        shopId,
         actionType: 'OPENING_CASH_LOCKED',
         entityType: 'cash_closings',
         entityId: closingRow?.id || todayIso,
@@ -618,7 +600,7 @@ export default function CashClosing() {
   };
 
   const handleSaveFinalCash = async () => {
-    if (!isToday) {
+    if (!isToday || !shopId) {
       setError('শুধু আজকের তারিখের Final Cash জমা দেওয়া যাবে।');
       return;
     }
@@ -667,6 +649,7 @@ export default function CashClosing() {
         !Object.prototype.hasOwnProperty.call(closingRow, 'closing_cash');
 
       const payload = {
+        shop_id: shopId,
         [dateColName]: todayIso,
         user_id: ownerRowId,
         user_name: accountName,
@@ -688,6 +671,7 @@ export default function CashClosing() {
         userId: profile?.id,
         userName: currentUserName,
         userRole: profile?.role,
+        shopId,
         actionType: wasOverride ? 'CASH_CLOSING_OVERRIDE' : 'CASH_CLOSING',
         entityType: 'cash_closings',
         entityId: closingRow?.id || todayIso,
@@ -713,8 +697,6 @@ export default function CashClosing() {
       });
 
       setCashBillsTotal(breakdown.cashSales);
-      setCashDueReceivedTotal(breakdown.cashDueReceived);
-      setCashExpenseTotal(breakdown.cashExpense);
       setUpiTotal(breakdown.upiSum);
       setDueTotal(breakdown.dueSum);
       setOwnerOverrideUnlocked(false);
@@ -734,9 +716,7 @@ export default function CashClosing() {
   const displayedOpening = Number(
     closingRow?.opening_cash ?? openingCashInput ?? 0
   );
-  const displayedActualCash = Number(
-    savedFinalAmt ?? finalCashInput ?? 0
-  );
+  const displayedActualCash = Number(savedFinalAmt ?? finalCashInput ?? 0);
   const diffAfterSubmit = Number(
     (displayedActualCash - expectedCash).toFixed(2)
   );
@@ -757,7 +737,7 @@ export default function CashClosing() {
           {isStrictOwner && isToday && (
             <button
               type="button"
-              disabled={modeSaving}
+              disabled={modeSaving || !shopId}
               onClick={() => openOwnerAuthModal('DRAWER_MODE')}
               className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-900 hover:bg-blue-100 disabled:opacity-50"
             >
@@ -1049,22 +1029,6 @@ export default function CashClosing() {
                     </div>
                     <div className="rounded-lg bg-slate-50 p-2.5">
                       <span className="text-slate-500">
-                        (+) আজকের বাকি আদায়:
-                      </span>
-                      <p className="font-bold text-emerald-700">
-                        ₹{formatMoney(cashDueReceivedTotal)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 p-2.5">
-                      <span className="text-slate-500">
-                        (-) আজকের নগদ খরচ:
-                      </span>
-                      <p className="font-bold text-amber-700">
-                        ₹{formatMoney(cashExpenseTotal)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 p-2.5">
-                      <span className="text-slate-500">
                         (=) ড্রয়ারে থাকা উচিত:
                       </span>
                       <p className="font-extrabold text-slate-900">
@@ -1125,18 +1089,6 @@ export default function CashClosing() {
                   </p>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-2.5">
-                  <span className="text-slate-500">(+) আজকের বাকি আদায়</span>
-                  <p className="text-sm font-bold text-emerald-700">
-                    ₹{formatMoney(cashDueReceivedTotal)}
-                  </p>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-2.5">
-                  <span className="text-slate-500">(-) আজকের নগদ খরচ</span>
-                  <p className="text-sm font-bold text-amber-700">
-                    ₹{formatMoney(cashExpenseTotal)}
-                  </p>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-2.5">
                   <span className="text-slate-500">(=) Expected Cash</span>
                   <p className="text-sm font-extrabold text-slate-900">
                     ₹{formatMoney(expectedCash)}
@@ -1183,7 +1135,7 @@ export default function CashClosing() {
               {!openingLocked && isToday && (
                 <button
                   type="button"
-                  disabled={savingOpening}
+                  disabled={savingOpening || !shopId}
                   onClick={handleSaveOpeningCash}
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
@@ -1272,7 +1224,7 @@ export default function CashClosing() {
                 />
                 <button
                   type="button"
-                  disabled={savingClosing}
+                  disabled={savingClosing || !shopId}
                   onClick={handleSaveFinalCash}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                 >
