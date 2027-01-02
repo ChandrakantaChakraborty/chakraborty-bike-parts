@@ -8,15 +8,15 @@ import { BarcodePdfModal } from '../components/BarcodePdfModal';
 import { startSafeScanner, stopSafeScanner } from '../utils/cameraScanner';
 import {
   ArrowLeftRight, ArrowUpDown, BookmarkPlus, Calculator, Camera, CheckCircle2,
-  ClipboardCheck, ClipboardList, Edit3, Eye, FileDown, Flame, Minus, Package,
-  PackageCheck, PackagePlus, Plus, Save, Search, ShoppingBag, Star, Trash2,
-  Warehouse, X, XCircle,
+  ChevronDown, ChevronUp, ClipboardCheck, ClipboardList, CopyPlus, Edit3, Eye,
+  FileDown, Flame, Layers, Minus, Package, PackageCheck, PackagePlus, Plus, Save,
+  Search, ShoppingBag, Star, Trash2, Warehouse, X, XCircle,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 
 const EMPTY_FORM = {
   sku: '', part_number: '', barcode: '', name: '', unit_type: 'piece',
-  bike_model: 'Universal', brand: 'Generic', rack_location: 'Main Rack',
+  bike_model: '', brand: 'Generic', rack_location: 'Main Rack',
   category: 'General', restock_status: 'in_stock', cost_price: '',
   retail_price: '', mechanic_price: '', min_retail_price: '',
   min_mechanic_price: '', stock_qty: '', godown_stock: '', min_stock: '2',
@@ -58,12 +58,13 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
   const cleanPackSize = unitStr && Number.isFinite(sizeNum) && sizeNum > 0 ? sizeNum : null;
   const cleanPackPrice = cleanPackSize && Number.isFinite(priceNum) && priceNum > 0 ? priceNum : null;
   const enableAuditVal = raw.enable_blind_audit === undefined ? unitType !== 'weight' : Boolean(raw.enable_blind_audit);
+  const defaultVariant = features.enableBikeModel ? 'Universal' : 'Standard';
 
   return {
     ...(shopId ? { shop_id: shopId } : {}),
     name: partName, part_name: partName, unit_type: unitType, sku: cleanSku,
     part_number: cleanPartNumber, barcode: cleanBarcode,
-    bike_model: features.enableBikeModel ? toTitleCase(raw.bike_model || '') || 'Universal' : 'General',
+    bike_model: toTitleCase(raw.bike_model || '') || defaultVariant,
     brand: toTitleCase(raw.brand || '') || 'Generic',
     rack_location: features.enableRackLocation ? toTitleCase(raw.rack_location || '') || 'Main Rack' : 'Main',
     category: toTitleCase(raw.category || '') || 'General',
@@ -85,10 +86,12 @@ function getVerticalLabels(businessType) {
       heading: 'মুদিখানা পণ্য, স্টক ও অর্ডার', addHeading: 'নতুন পণ্য যুক্ত করুন',
       namePlaceholder: 'পণ্যের নাম (চাল, ডাল, আলু, পেঁয়াজ) *', codePlaceholder: 'কোড / বারকোড (ঐচ্ছিক)',
       codeSkuPlaceholder: 'কোড / SKU (ঐচ্ছিক)', categoryPlaceholder: 'ক্যাটাগরি (চাল, ডাল, তেল)',
-      brandPlaceholder: 'কোম্পানি / ব্র্যান্ড', searchPlaceholder: 'নাম, কোড, ব্র্যান্ড বা ক্যাটাগরি খুঁজুন...',
+      variantPlaceholder: 'ভ্যারিয়েন্ট / সাইজ (মিনিকেট, ১ লিটার)', variantLabel: 'ভ্যারিয়েন্ট',
+      allVariantsLabel: 'সব ভ্যারিয়েন্ট', brandPlaceholder: 'কোম্পানি / ব্র্যান্ড',
+      searchPlaceholder: 'নাম, কোড, ব্র্যান্ড, ভ্যারিয়েন্ট বা ক্যাটাগরি খুঁজুন...',
       retailLabel: 'বিক্রয় দর', minRetailLabel: 'সর্বনিম্ন দর', emptyText: 'কোনো পণ্য পাওয়া যায়নি।',
       demandTitle: 'কাস্টমারের চাহিদা (নেই এমন পণ্য)', demandPlaceholder: 'যে পণ্য চেয়েছে *',
-      demandModelPlaceholder: 'প্যাক / ভ্যারিয়েন্ট', demandMoveBtn: 'Inventory-তে যোগ করো',
+      demandModelPlaceholder: 'ভ্যারিয়েন্ট / প্যাক', demandMoveBtn: 'Inventory-তে যোগ করো',
     };
   }
   if (businessType === 'stationery') {
@@ -96,7 +99,9 @@ function getVerticalLabels(businessType) {
       heading: 'স্টেশনারি ও বই-খাতা স্টক ও অর্ডার', addHeading: 'নতুন আইটেম যুক্ত করুন',
       namePlaceholder: 'আইটেমের নাম (খাতা, কলম, ফাইল) *', codePlaceholder: 'কোড / বারকোড (ঐচ্ছিক)',
       codeSkuPlaceholder: 'কোড / SKU (ঐচ্ছিক)', categoryPlaceholder: 'ক্যাটাগরি (খাতা, কলম, খেলনা)',
-      brandPlaceholder: 'কোম্পানি / ব্র্যান্ড', searchPlaceholder: 'নাম, কোড, ব্র্যান্ড বা ক্যাটাগরি খুঁজুন...',
+      variantPlaceholder: 'ভ্যারিয়েন্ট / সাইজ (১৭২ পাতা, A4)', variantLabel: 'সাইজ/ধরন',
+      allVariantsLabel: 'সব ধরন', brandPlaceholder: 'কোম্পানি / ব্র্যান্ড',
+      searchPlaceholder: 'নাম, কোড, ব্র্যান্ড, ধরন বা ক্যাটাগরি খুঁজুন...',
       retailLabel: 'বিক্রয় দর', minRetailLabel: 'সর্বনিম্ন দর', emptyText: 'কোনো আইটেম পাওয়া যায়নি।',
       demandTitle: 'কাস্টমারের চাহিদা (নেই এমন আইটেম)', demandPlaceholder: 'যে আইটেম চেয়েছে *',
       demandModelPlaceholder: 'সাইজ / মডেল', demandMoveBtn: 'Inventory-তে যোগ করো',
@@ -105,8 +110,10 @@ function getVerticalLabels(businessType) {
   return {
     heading: 'স্পেয়ার পার্টস, স্টক ও অর্ডার', addHeading: 'নতুন পার্টস যুক্ত করুন',
     namePlaceholder: 'পার্টসের নাম *', codePlaceholder: 'বারকোড স্ক্যান বা লিখুন',
-    codeSkuPlaceholder: 'পার্ট নম্বর / SKU', categoryPlaceholder: 'ক্যাটাগরি (Brake, Cable)',
-    brandPlaceholder: 'ব্র্যান্ড', searchPlaceholder: 'নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক খুঁজুন...',
+    codeSkuPlaceholder: 'পার্ট নম্বর / SKU', categoryPlaceholder: 'ক্যাটাগরি (Brake, Oil)',
+    variantPlaceholder: 'বাইক মডেল (যেমন: Splendor)', variantLabel: 'মডেল',
+    allVariantsLabel: 'সব বাইক মডেল', brandPlaceholder: 'ব্র্যান্ড',
+    searchPlaceholder: 'নাম, কোড, ব্র্যান্ড, মডেল বা র‍্যাক খুঁজুন...',
     retailLabel: 'Retail দাম', minRetailLabel: 'সর্বনিম্ন Retail দাম', emptyText: 'কোনো পার্টস পাওয়া যায়নি।',
     demandTitle: 'দোকানে নেই এমন পার্টসের চাহিদা', demandPlaceholder: 'যে পার্টস চেয়েছে *',
     demandModelPlaceholder: 'বাইক মডেল', demandMoveBtn: 'Parts-এ যোগ করো',
@@ -175,6 +182,7 @@ export default function Parts() {
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
   const [receiveUnitModeMap, setReceiveUnitModeMap] = useState({});
   const [receiveDestMap, setReceiveDestMap] = useState({});
+  const [expandedGroups, setExpandedGroups] = useState({});
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [showToOrderSection, setShowToOrderSection] = useState(false);
@@ -365,7 +373,7 @@ export default function Parts() {
     displayName: p.name || p.part_name || 'Unnamed Item',
     displayCode: p.barcode || p.sku || p.part_number || '',
     displayPartNumber: p.part_number || p.sku || '',
-    displayModel: p.bike_model || 'General',
+    displayModel: p.bike_model || 'Standard',
     displayBrand: p.brand || 'Generic',
     displayRack: p.rack_location || 'Main',
     displayCategory: p.category || 'General',
@@ -482,6 +490,28 @@ export default function Parts() {
     setSaving(false);
   }
 
+  function handleAddVariantFromPart(part) {
+    setError('');
+    setShowAddForm(true);
+    setForm({
+      ...EMPTY_FORM,
+      name: part.displayName,
+      category: part.displayCategory || 'General',
+      unit_type: part.unitType,
+      brand: part.displayBrand === 'Generic' ? '' : part.displayBrand,
+      rack_location: part.displayRack || 'Main Rack',
+      min_stock: String(part.displayMin ?? 2),
+      pack_unit: part.pack_unit || '',
+      pack_size: part.pack_size ? String(part.pack_size) : '',
+      pack_price: part.pack_price ? String(part.pack_price) : '',
+      is_fast_select: Boolean(part.is_fast_select),
+      show_stock_in_catalog: Boolean(part.show_stock_in_catalog),
+      enable_blind_audit: part.auditEnabled,
+    });
+    setMessage(`"${part.displayName}"-এর নতুন ভ্যারিয়েন্ট: সাইজ/মডেল, কোম্পানি ও দাম লিখে সেভ করুন।`);
+    setTimeout(() => { addFormRef.current?.scrollIntoView({ behavior: 'smooth' }); }, 80);
+  }
+
   function startEditingPart(part) {
     if (!isStrictOwnerRole) return;
     setError(''); setMessage(''); setEditingId(part.id);
@@ -489,7 +519,7 @@ export default function Parts() {
       sku: part.sku || part.part_number || '', part_number: part.part_number || part.sku || '',
       barcode: part.barcode || '', name: part.name || part.part_name || '',
       unit_type: part.unit_type === 'weight' ? 'weight' : 'piece',
-      bike_model: part.bike_model || 'Universal', brand: part.brand || 'Generic',
+      bike_model: part.bike_model || '', brand: part.brand || 'Generic',
       rack_location: part.rack_location || 'Main Rack', category: part.category || 'General',
       restock_status: part.restock_status || 'in_stock',
       cost_price: String(part.cost_price ?? part.purchase_price ?? 0),
@@ -685,7 +715,7 @@ export default function Parts() {
 
   function handleMoveDemandToInventoryForm(reqItem) {
     setShowAddForm(true);
-    setForm((prev) => ({ ...prev, name: toTitleCase(reqItem.part_name), bike_model: toTitleCase(reqItem.bike_model) || 'General' }));
+    setForm((prev) => ({ ...prev, name: toTitleCase(reqItem.part_name), bike_model: toTitleCase(reqItem.bike_model) || '' }));
     setTimeout(() => { addFormRef.current?.scrollIntoView({ behavior: 'smooth' }); }, 80);
   }
 
@@ -716,7 +746,8 @@ export default function Parts() {
   }
 
   const grandTotalRemainingCost = useMemo(() => pendingOrders.reduce((s, o) => s + Math.round(Number(liveCostByPartId[o.partId] ?? o.unitCost ?? 0) * Number(o.remainingQty || 0)), 0), [pendingOrders, liveCostByPartId]);
-  const uniqueBikeModels = useMemo(() => {
+
+  const uniqueVariants = useMemo(() => {
     const map = new Map();
     normalizedParts.forEach((p) => { const raw = String(p.displayModel || '').trim(); if (raw && !map.has(raw.toLowerCase())) map.set(raw.toLowerCase(), toTitleCase(raw)); });
     return ['ALL', ...Array.from(map.values()).sort((a, b) => a.localeCompare(b))];
@@ -730,7 +761,7 @@ export default function Parts() {
     const list = normalizedParts.filter((p) => {
       if (onlyLowStock && p.displayStock > p.displayMin) return false;
       if (onlyFastSelect && !p.is_fast_select) return false;
-      if (shopFeatures.enableBikeModel && selectedModelFilter !== 'ALL' && p.displayModel.toLowerCase() !== selectedModelFilter.toLowerCase()) return false;
+      if (selectedModelFilter !== 'ALL' && p.displayModel.toLowerCase() !== selectedModelFilter.toLowerCase()) return false;
       if (!q) return true;
       return `${p.displayName} ${p.displayCode} ${p.displayPartNumber} ${p.displayBrand} ${p.displayModel} ${p.displayRack} ${p.displayCategory}`.toLowerCase().includes(q);
     });
@@ -740,7 +771,17 @@ export default function Parts() {
     else if (sortBy === 'category') sorted.sort((a, b) => a.displayCategory.localeCompare(b.displayCategory) || a.displayName.localeCompare(b.displayName));
     else if (sortBy === 'low_first') sorted.sort((a, b) => a.displayStock - b.displayStock);
     return sorted;
-  }, [normalizedParts, onlyLowStock, onlyFastSelect, shopFeatures.enableBikeModel, selectedModelFilter, search, sortBy]);
+  }, [normalizedParts, onlyLowStock, onlyFastSelect, selectedModelFilter, search, sortBy]);
+
+  const groupedPartEntries = useMemo(() => {
+    const map = new Map();
+    for (const p of filteredParts) {
+      const key = String(p.displayName || '').trim().toLowerCase();
+      if (!map.has(key)) map.set(key, { key, displayName: p.displayName, items: [] });
+      map.get(key).items.push(p);
+    }
+    return Array.from(map.values());
+  }, [filteredParts]);
 
   const filteredDemands = useMemo(() => {
     const ms = { '7d': 7 * 86400000, '1m': 30 * 86400000, '1y': 365 * 86400000 }[demandRange] || 0;
@@ -756,6 +797,119 @@ export default function Parts() {
   const activeTransferPack = transferPart ? packMetaByPartId[transferPart.id] : null;
   const transferMoveBase = transferUnitMode === 'pack' && activeTransferPack ? Number((Math.max(0, Number(transferQty) || 0) * activeTransferPack.packSize).toFixed(3)) : Math.max(0, Number(transferQty) || 0);
 
+  const renderPartCard = (part) => {
+    const isLow = part.displayStock <= part.displayMin;
+    const isEditing = editingId === part.id;
+    const inWishlist = toOrderList.some((x) => x.partId === part.id);
+    const isWeight = part.unitType === 'weight';
+    const stepDelta = isWeight ? 0.5 : 1;
+    const packMeta = packMetaByPartId[part.id] || null;
+    const isOrderPackMode = orderUnitModeMap[part.id] === 'pack' && Boolean(packMeta);
+    const effectiveOrderBase = isOrderPackMode ? Number((Number(orderQtyMap[part.id] || 0) * packMeta.packSize).toFixed(3)) : Number(orderQtyMap[part.id] || 0);
+    const hasCustomVariant = part.displayModel && !['Standard', 'General'].includes(part.displayModel);
+
+    return (
+      <div key={part.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="truncate text-sm font-bold text-slate-900">{part.displayName}</p>
+              {hasCustomVariant && <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-900">{part.displayModel}</span>}
+              {part.displayBrand !== 'Generic' && <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">{part.displayBrand}</span>}
+              {part.is_fast_select && shopFeatures.fastSelection && <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"><Star className="h-2.5 w-2.5 fill-amber-500 text-amber-600" />Fast</span>}
+              {isWeight && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">kg</span>}
+              {part.displayGodown > 0 && <span className="inline-flex items-center gap-0.5 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-900"><Warehouse className="h-2.5 w-2.5" /> গোডাউন: {formatQty(part.displayGodown)}{isWeight ? 'kg' : ''}</span>}
+              {packMeta && <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">1 {packMeta.packUnit} = {formatQty(packMeta.packSize)} {isWeight ? 'kg' : 'pcs'}{Number(part.pack_price || 0) > 0 ? ` • ₹${part.pack_price}` : ''}</span>}
+              {!part.auditEnabled && <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">No Audit</span>}
+              {part.show_stock_in_catalog && <span className="inline-flex items-center gap-0.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-800"><Eye className="h-2.5 w-2.5" /> Catalog</span>}
+              {isLow && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Low Stock</span>}
+              {part.displayCategory !== 'General' && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{part.displayCategory}</span>}
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{part.displayStatus}</span>
+            </div>
+            <p className="text-xs text-slate-500">কোড: {part.displayCode}{hasCustomVariant ? ` | ${labels.variantLabel}: ${part.displayModel}` : ''} | ব্র্যান্ড: {part.displayBrand}{shopFeatures.enableRackLocation ? ` | র‍্যাক: ${part.displayRack}` : ''}</p>
+            <p className="text-xs text-slate-500">কেনা: ₹{part.displayCost} | {labels.retailLabel}: ₹{part.displayRetail}{isWeight ? '/kg' : ''} (Min ₹{part.displayMinRetail}){shopFeatures.enableMechanicRate ? ` | Mech: ₹${part.displayMechanic} (Min ₹${part.displayMinMechanic})` : ''} | min: {formatQty(part.displayMin)}{isWeight ? 'kg' : ''}</p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {isStrictOwnerRole && shopFeatures.fastSelection && <button type="button" onClick={() => handleToggleFastSelect(part)} className={`rounded-lg border p-1.5 ${part.is_fast_select ? 'border-amber-300 bg-amber-50 text-amber-600' : 'border-slate-300 text-slate-400'}`}><Star className={`h-3.5 w-3.5 ${part.is_fast_select ? 'fill-amber-400' : ''}`} /></button>}
+            {isStrictOwnerRole && <>
+              <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={() => handleAdjustStock(part, -stepDelta)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5" /></button>
+            </>}
+            <span className="min-w-[2.5rem] text-center text-sm font-bold">{formatQty(part.displayStock)}{isWeight ? 'kg' : ''}</span>
+            {isStrictOwnerRole && <button type="button" onClick={() => handleAdjustStock(part, stepDelta)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5" /></button>}
+            {canDeleteAsOwner && <button type="button" onClick={() => handleRequestDeletePart(part)} className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"><Trash2 className="h-3.5 w-3.5" /></button>}
+          </div>
+        </div>
+
+        {isStrictOwnerRole && isEditing && (
+          <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <input type="text" placeholder="নাম" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, name: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" placeholder="ক্যাটাগরি" value={editForm.category} onChange={(e) => setEditForm({ ...editForm, category: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, category: toTitleCase(e.target.value) || 'General' }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" placeholder={labels.variantPlaceholder} value={editForm.bike_model} onChange={(e) => setEditForm({ ...editForm, bike_model: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, bike_model: toTitleCase(e.target.value) }))} className="rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" placeholder="ব্র্যান্ড" value={editForm.brand} onChange={(e) => setEditForm({ ...editForm, brand: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, brand: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              {shopFeatures.enableRackLocation && <input type="text" placeholder="র‍্যাক" value={editForm.rack_location} onChange={(e) => setEditForm({ ...editForm, rack_location: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, rack_location: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
+              <select value={editForm.unit_type} onChange={(e) => setEditForm({ ...editForm, unit_type: e.target.value, enable_blind_audit: e.target.value !== 'weight' })} className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-bold">
+                <option value="piece">পিস (pcs)</option><option value="weight">ওজন (kg)</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <select value={editForm.restock_status} onChange={(e) => setEditForm({ ...editForm, restock_status: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                <option value="in_stock">In Stock</option><option value="low_stock">Low Stock</option><option value="out_of_stock">Out of Stock</option><option value="ordered">Ordered</option>
+              </select>
+              <input type="number" step="0.01" placeholder={isWeightEdit ? 'কেনা/kg' : 'কেনা'} value={editForm.cost_price} onChange={(e) => setEditForm({ ...editForm, cost_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="number" step="0.01" placeholder={labels.retailLabel} value={editForm.retail_price} onChange={(e) => setEditForm({ ...editForm, retail_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              {shopFeatures.enableMechanicRate && <input type="number" step="0.01" placeholder="Mechanic" value={editForm.mechanic_price} onChange={(e) => setEditForm({ ...editForm, mechanic_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
+              <input type="number" step="0.01" placeholder="Min Retail" value={editForm.min_retail_price} onChange={(e) => setEditForm({ ...editForm, min_retail_price: e.target.value })} className="rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-xs" />
+              {shopFeatures.enableMechanicRate && <input type="number" step="0.01" placeholder="Min Mech" value={editForm.min_mechanic_price} onChange={(e) => setEditForm({ ...editForm, min_mechanic_price: e.target.value })} className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs" />}
+              <input type="number" step={isWeightEdit ? '0.001' : '1'} placeholder="দোকান" value={editForm.stock_qty} onChange={(e) => setEditForm({ ...editForm, stock_qty: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="number" step={isWeightEdit ? '0.001' : '1'} placeholder="গোডাউন" value={editForm.godown_stock} onChange={(e) => setEditForm({ ...editForm, godown_stock: e.target.value })} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs" />
+              <input type="number" step="0.01" placeholder="Min" value={editForm.min_stock} onChange={(e) => setEditForm({ ...editForm, min_stock: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+            </div>
+            {shopFeatures.enablePackBilling && (
+              <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input type="text" list="pack-unit-options" placeholder="প্যাক (ট্রে/পেটি)" value={editForm.pack_unit} onChange={(e) => setEditForm({ ...editForm, pack_unit: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
+                  <input type="number" min="0" step={isWeightEdit ? '0.001' : '1'} placeholder="১ প্যাকে কত" value={editForm.pack_size} onChange={(e) => setEditForm({ ...editForm, pack_size: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
+                  <input type="number" min="0" step="0.01" placeholder="১ প্যাকের দাম ₹" value={editForm.pack_price} onChange={(e) => setEditForm({ ...editForm, pack_price: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
+                </div>
+                {editPackPreview && <p className="rounded bg-white px-2 py-1 text-[11px] font-bold text-indigo-900">💡 {editPackPreview}</p>}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                {shopFeatures.fastSelection && <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.is_fast_select)} onChange={(e) => setEditForm({ ...editForm, is_fast_select: e.target.checked })} className="h-3.5 w-3.5 accent-amber-500" />Fast</label>}
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.enable_blind_audit)} onChange={(e) => setEditForm({ ...editForm, enable_blind_audit: e.target.checked })} className="h-3.5 w-3.5 accent-emerald-600" />অডিটে রাখুন</label>
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.show_stock_in_catalog)} onChange={(e) => setEditForm({ ...editForm, show_stock_in_catalog: e.target.checked })} className="h-3.5 w-3.5 accent-blue-600" />ক্যাটালগে স্টক</label>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {shopFeatures.enablePackBilling && <button type="button" onClick={() => openPackShortcut('edit')} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-bold text-indigo-800"><Package className="h-3.5 w-3.5" /> পেটি হিসাব</button>}
+                <button type="button" onClick={() => { setCalcTarget('edit'); setCalcOpen(true); }} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-bold text-blue-700"><Calculator className="h-3.5 w-3.5" /> ক্যালকুলেটর</button>
+                <button type="button" onClick={() => setEditingId(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold">বাতিল</button>
+                <button type="button" disabled={updatingId === part.id} onClick={() => handleSaveEditPart(part)} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"><Save className="h-3.5 w-3.5" /> {updatingId === part.id ? 'সেভ...' : 'আপডেট'}</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canTransferStock && <button type="button" onClick={() => openTransferModal(part)} className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"><ArrowLeftRight className="h-3.5 w-3.5" /> ট্রান্সফার</button>}
+            {canTransferStock && <button type="button" onClick={() => handleAddVariantFromPart(part)} className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-bold text-violet-900 hover:bg-violet-100"><CopyPlus className="h-3.5 w-3.5" /> + ভ্যারিয়েন্ট</button>}
+            <button type="button" onClick={() => handleAddToOrderList(part)} disabled={inWishlist} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${inWishlist ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-slate-300 bg-slate-50 text-slate-700'}`}><BookmarkPlus className="h-3.5 w-3.5" /> {inWishlist ? 'লিস্টে আছে' : 'অর্ডার দিতে হবে'}</button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {packMeta && <button type="button" onClick={() => setOrderUnitModeMap((p) => ({ ...p, [part.id]: isOrderPackMode ? 'base' : 'pack' }))} className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${isOrderPackMode ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-indigo-200 bg-indigo-50 text-indigo-800'}`}>{isOrderPackMode ? packMeta.packUnit : isWeight ? 'kg' : 'pcs'}</button>}
+            <input type="number" min="0" step={!isOrderPackMode && isWeight ? '0.001' : '1'} placeholder={isOrderPackMode ? packMeta.packUnit : isWeight ? 'kg' : 'পিস'} value={orderQtyMap[part.id] ?? ''} onChange={(e) => setOrderQtyMap((p) => ({ ...p, [part.id]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
+            {isOrderPackMode && effectiveOrderBase > 0 && <span className="text-[11px] font-bold text-indigo-800">= {formatQty(effectiveOrderBase)}</span>}
+            <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold">₹{Math.round(part.displayCost * effectiveOrderBase)}</span>
+            <button type="button" onClick={() => handlePlaceOrder(part)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       <datalist id="pack-unit-options">
@@ -765,9 +919,7 @@ export default function Parts() {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
         <div>
           <h2 className="text-base font-bold text-slate-900">{labels.heading}</h2>
-          <p className="text-xs text-slate-500">
-            মোট: {normalizedParts.length} | কম স্টক: <strong>{lowStockCount}</strong> | অর্ডার দিতে হবে: <strong>{toOrderList.length}</strong> | পেন্ডিং: <strong>{pendingOrders.length}</strong>
-          </p>
+          <p className="text-xs text-slate-500">মোট: {normalizedParts.length} | কম স্টক: <strong>{lowStockCount}</strong> | অর্ডার দিতে হবে: <strong>{toOrderList.length}</strong> | পেন্ডিং: <strong>{pendingOrders.length}</strong></p>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button type="button" onClick={() => setShowAddForm((p) => !p)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${showAddForm ? 'border-slate-900 bg-slate-900 text-white' : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'}`}>
@@ -937,7 +1089,7 @@ export default function Parts() {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <input type="text" placeholder={labels.categoryPlaceholder} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} onBlur={(e) => setForm((p) => ({ ...p, category: toTitleCase(e.target.value) || 'General' }))} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
             <input type="text" placeholder={labels.codeSkuPlaceholder} value={form.part_number} onChange={(e) => setForm({ ...form, part_number: e.target.value, sku: e.target.value })} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
-            {shopFeatures.enableBikeModel && <input type="text" placeholder="বাইক মডেল" value={form.bike_model} onChange={(e) => setForm({ ...form, bike_model: e.target.value })} onBlur={(e) => setForm((p) => ({ ...p, bike_model: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />}
+            <input type="text" placeholder={labels.variantPlaceholder} value={form.bike_model} onChange={(e) => setForm({ ...form, bike_model: e.target.value })} onBlur={(e) => setForm((p) => ({ ...p, bike_model: toTitleCase(e.target.value) }))} className="rounded-lg border border-violet-300 bg-violet-50/30 px-2.5 py-2 text-sm" />
             <input type="text" placeholder={labels.brandPlaceholder} value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value })} onBlur={(e) => setForm((p) => ({ ...p, brand: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
             {shopFeatures.enableRackLocation && <input type="text" placeholder="র‍্যাক লোকেশন" value={form.rack_location} onChange={(e) => setForm({ ...form, rack_location: e.target.value })} onBlur={(e) => setForm((p) => ({ ...p, rack_location: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />}
           </div>
@@ -1001,130 +1153,63 @@ export default function Parts() {
             <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
             <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-transparent font-semibold focus:outline-none">
               <option value="recent">নতুন আগে</option><option value="alpha">A → Z</option>
-              {shopFeatures.enableBikeModel && <option value="model">বাইক মডেল</option>}
+              <option value="model">{labels.variantLabel} অনুযায়ী</option>
               <option value="category">ক্যাটাগরি</option><option value="low_first">কম স্টক আগে</option>
             </select>
           </div>
-          {shopFeatures.enableBikeModel && (
+          {uniqueVariants.length > 1 && (
             <select value={selectedModelFilter} onChange={(e) => setSelectedModelFilter(e.target.value)} className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold">
-              <option value="ALL">সব বাইক মডেল</option>
-              {uniqueBikeModels.filter((m) => m !== 'ALL').map((m) => <option key={m} value={m}>মডেল: {m}</option>)}
+              <option value="ALL">{labels.allVariantsLabel}</option>
+              {uniqueVariants.filter((m) => m !== 'ALL').map((m) => <option key={m} value={m}>{labels.variantLabel}: {m}</option>)}
             </select>
           )}
         </div>
       </div>
 
-      {loading ? <p className="py-6 text-center text-sm text-slate-500">লোড হচ্ছে...</p> : filteredParts.length === 0 ? (
+      {loading ? <p className="py-6 text-center text-sm text-slate-500">লোড হচ্ছে...</p> : groupedPartEntries.length === 0 ? (
         <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">{labels.emptyText}</p>
       ) : (
-        <div className="space-y-2.5">{filteredParts.map((part) => {
-          const isLow = part.displayStock <= part.displayMin;
-          const isEditing = editingId === part.id;
-          const inWishlist = toOrderList.some((x) => x.partId === part.id);
-          const isWeight = part.unitType === 'weight';
-          const stepDelta = isWeight ? 0.5 : 1;
-          const packMeta = packMetaByPartId[part.id] || null;
-          const isOrderPackMode = orderUnitModeMap[part.id] === 'pack' && Boolean(packMeta);
-          const effectiveOrderBase = isOrderPackMode ? Number((Number(orderQtyMap[part.id] || 0) * packMeta.packSize).toFixed(3)) : Number(orderQtyMap[part.id] || 0);
+        <div className="space-y-2.5">
+          {groupedPartEntries.map((entry) => {
+            if (entry.items.length === 1 || search.trim() !== '') {
+              return entry.items.map((part) => renderPartCard(part));
+            }
+            const isExpanded = Boolean(expandedGroups[entry.key]) || entry.items.some((it) => it.id === editingId);
+            const prices = entry.items.map((it) => it.displayRetail).filter((n) => n > 0);
+            const minP = prices.length ? Math.min(...prices) : 0;
+            const maxP = prices.length ? Math.max(...prices) : 0;
+            const totalShop = entry.items.reduce((s, it) => s + it.displayStock, 0);
+            const totalGodown = entry.items.reduce((s, it) => s + it.displayGodown, 0);
+            const isWeightGrp = entry.items.every((it) => it.unitType === 'weight');
 
-          return (
-            <div key={part.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="truncate text-sm font-bold text-slate-900">{part.displayName}</p>
-                    {part.is_fast_select && shopFeatures.fastSelection && <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"><Star className="h-2.5 w-2.5 fill-amber-500 text-amber-600" />Fast</span>}
-                    {isWeight && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">kg</span>}
-                    {part.displayGodown > 0 && <span className="inline-flex items-center gap-0.5 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-900"><Warehouse className="h-2.5 w-2.5" /> গোডাউন: {formatQty(part.displayGodown)}{isWeight ? 'kg' : ''}</span>}
-                    {packMeta && <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">1 {packMeta.packUnit} = {formatQty(packMeta.packSize)} {isWeight ? 'kg' : 'pcs'}{Number(part.pack_price || 0) > 0 ? ` • ₹${part.pack_price}` : ''}</span>}
-                    {!part.auditEnabled && <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">No Audit</span>}
-                    {part.show_stock_in_catalog && <span className="inline-flex items-center gap-0.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-800"><Eye className="h-2.5 w-2.5" /> Catalog</span>}
-                    {isLow && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Low Stock</span>}
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{part.displayCategory}</span>
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{part.displayStatus}</span>
+            return (
+              <div key={entry.key} className="overflow-hidden rounded-xl border border-violet-200 bg-violet-50/30">
+                <button
+                  type="button"
+                  onClick={() => setExpandedGroups((p) => ({ ...p, [entry.key]: !p[entry.key] }))}
+                  className="flex w-full flex-wrap items-center justify-between gap-2 bg-white px-3.5 py-3 text-left transition hover:bg-violet-50/50"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Layers className="h-4 w-4 text-violet-600" />
+                    <span className="text-sm font-extrabold text-slate-900">{entry.displayName}</span>
+                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-bold text-violet-900">{entry.items.length}টি ভ্যারিয়েন্ট</span>
+                    {minP > 0 && <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">{minP === maxP ? `₹${minP}` : `₹${minP} – ₹${maxP}`}</span>}
                   </div>
-                  <p className="text-xs text-slate-500">কোড: {part.displayCode}{shopFeatures.enableBikeModel ? ` | মডেল: ${part.displayModel}` : ''} | ব্র্যান্ড: {part.displayBrand}{shopFeatures.enableRackLocation ? ` | র‍্যাক: ${part.displayRack}` : ''}</p>
-                  <p className="text-xs text-slate-500">কেনা: ₹{part.displayCost} | {labels.retailLabel}: ₹{part.displayRetail}{isWeight ? '/kg' : ''} (Min ₹{part.displayMinRetail}){shopFeatures.enableMechanicRate ? ` | Mech: ₹${part.displayMechanic} (Min ₹${part.displayMinMechanic})` : ''} | min: {formatQty(part.displayMin)}{isWeight ? 'kg' : ''}</p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {isStrictOwnerRole && shopFeatures.fastSelection && <button type="button" onClick={() => handleToggleFastSelect(part)} className={`rounded-lg border p-1.5 ${part.is_fast_select ? 'border-amber-300 bg-amber-50 text-amber-600' : 'border-slate-300 text-slate-400'}`}><Star className={`h-3.5 w-3.5 ${part.is_fast_select ? 'fill-amber-400' : ''}`} /></button>}
-                  {isStrictOwnerRole && <>
-                    <button type="button" onClick={() => (isEditing ? setEditingId(null) : startEditingPart(part))} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
-                    <button type="button" onClick={() => handleAdjustStock(part, -stepDelta)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Minus className="h-3.5 w-3.5" /></button>
-                  </>}
-                  <span className="min-w-[2.5rem] text-center text-sm font-bold">{formatQty(part.displayStock)}{isWeight ? 'kg' : ''}</span>
-                  {isStrictOwnerRole && <button type="button" onClick={() => handleAdjustStock(part, stepDelta)} className="rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"><Plus className="h-3.5 w-3.5" /></button>}
-                  {canDeleteAsOwner && <button type="button" onClick={() => handleRequestDeletePart(part)} className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"><Trash2 className="h-3.5 w-3.5" /></button>}
-                </div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
+                    <span>মোট দোকান: {formatQty(totalShop)}{isWeightGrp ? 'kg' : ''}</span>
+                    {totalGodown > 0 && <span className="text-teal-800">• গোডাউন: {formatQty(totalGodown)}{isWeightGrp ? 'kg' : ''}</span>}
+                    {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  </div>
+                </button>
+                {isExpanded && (
+                  <div className="space-y-2 border-t border-violet-200 p-2.5">
+                    {entry.items.map((part) => renderPartCard(part))}
+                  </div>
+                )}
               </div>
-
-              {isStrictOwnerRole && isEditing && (
-                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <input type="text" placeholder="নাম" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, name: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                    <input type="text" placeholder="ক্যাটাগরি" value={editForm.category} onChange={(e) => setEditForm({ ...editForm, category: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, category: toTitleCase(e.target.value) || 'General' }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                    {shopFeatures.enableBikeModel && <input type="text" placeholder="মডেল" value={editForm.bike_model} onChange={(e) => setEditForm({ ...editForm, bike_model: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, bike_model: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
-                    <input type="text" placeholder="ব্র্যান্ড" value={editForm.brand} onChange={(e) => setEditForm({ ...editForm, brand: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, brand: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
-                    {shopFeatures.enableRackLocation && <input type="text" placeholder="র‍্যাক" value={editForm.rack_location} onChange={(e) => setEditForm({ ...editForm, rack_location: e.target.value })} onBlur={(e) => setEditForm((p) => ({ ...p, rack_location: toTitleCase(e.target.value) }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
-                    <select value={editForm.unit_type} onChange={(e) => setEditForm({ ...editForm, unit_type: e.target.value, enable_blind_audit: e.target.value !== 'weight' })} className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-bold">
-                      <option value="piece">পিস (pcs)</option><option value="weight">ওজন (kg)</option>
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <select value={editForm.restock_status} onChange={(e) => setEditForm({ ...editForm, restock_status: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs">
-                      <option value="in_stock">In Stock</option><option value="low_stock">Low Stock</option><option value="out_of_stock">Out of Stock</option><option value="ordered">Ordered</option>
-                    </select>
-                    <input type="number" step="0.01" placeholder={isWeightEdit ? 'কেনা/kg' : 'কেনা'} value={editForm.cost_price} onChange={(e) => setEditForm({ ...editForm, cost_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                    <input type="number" step="0.01" placeholder={labels.retailLabel} value={editForm.retail_price} onChange={(e) => setEditForm({ ...editForm, retail_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                    {shopFeatures.enableMechanicRate && <input type="number" step="0.01" placeholder="Mechanic" value={editForm.mechanic_price} onChange={(e) => setEditForm({ ...editForm, mechanic_price: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />}
-                    <input type="number" step="0.01" placeholder="Min Retail" value={editForm.min_retail_price} onChange={(e) => setEditForm({ ...editForm, min_retail_price: e.target.value })} className="rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-xs" />
-                    {shopFeatures.enableMechanicRate && <input type="number" step="0.01" placeholder="Min Mech" value={editForm.min_mechanic_price} onChange={(e) => setEditForm({ ...editForm, min_mechanic_price: e.target.value })} className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs" />}
-                    <input type="number" step={isWeightEdit ? '0.001' : '1'} placeholder="দোকান" value={editForm.stock_qty} onChange={(e) => setEditForm({ ...editForm, stock_qty: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                    <input type="number" step={isWeightEdit ? '0.001' : '1'} placeholder="গোডাউন" value={editForm.godown_stock} onChange={(e) => setEditForm({ ...editForm, godown_stock: e.target.value })} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs" />
-                    <input type="number" step="0.01" placeholder="Min" value={editForm.min_stock} onChange={(e) => setEditForm({ ...editForm, min_stock: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
-                  </div>
-                  {shopFeatures.enablePackBilling && (
-                    <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2">
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        <input type="text" list="pack-unit-options" placeholder="প্যাক (ট্রে/পেটি)" value={editForm.pack_unit} onChange={(e) => setEditForm({ ...editForm, pack_unit: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
-                        <input type="number" min="0" step={isWeightEdit ? '0.001' : '1'} placeholder="১ প্যাকে কত" value={editForm.pack_size} onChange={(e) => setEditForm({ ...editForm, pack_size: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
-                        <input type="number" min="0" step="0.01" placeholder="১ প্যাকের দাম ₹" value={editForm.pack_price} onChange={(e) => setEditForm({ ...editForm, pack_price: e.target.value })} className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs" />
-                      </div>
-                      {editPackPreview && <p className="rounded bg-white px-2 py-1 text-[11px] font-bold text-indigo-900">💡 {editPackPreview}</p>}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                      {shopFeatures.fastSelection && <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.is_fast_select)} onChange={(e) => setEditForm({ ...editForm, is_fast_select: e.target.checked })} className="h-3.5 w-3.5 accent-amber-500" />Fast</label>}
-                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.enable_blind_audit)} onChange={(e) => setEditForm({ ...editForm, enable_blind_audit: e.target.checked })} className="h-3.5 w-3.5 accent-emerald-600" />অডিটে রাখুন</label>
-                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2 py-1"><input type="checkbox" checked={Boolean(editForm.show_stock_in_catalog)} onChange={(e) => setEditForm({ ...editForm, show_stock_in_catalog: e.target.checked })} className="h-3.5 w-3.5 accent-blue-600" />ক্যাটালগে স্টক</label>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {shopFeatures.enablePackBilling && <button type="button" onClick={() => openPackShortcut('edit')} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-bold text-indigo-800"><Package className="h-3.5 w-3.5" /> পেটি হিসাব</button>}
-                      <button type="button" onClick={() => { setCalcTarget('edit'); setCalcOpen(true); }} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-bold text-blue-700"><Calculator className="h-3.5 w-3.5" /> ক্যালকুলেটর</button>
-                      <button type="button" onClick={() => setEditingId(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold">বাতিল</button>
-                      <button type="button" disabled={updatingId === part.id} onClick={() => handleSaveEditPart(part)} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white"><Save className="h-3.5 w-3.5" /> {updatingId === part.id ? 'সেভ...' : 'আপডেট'}</button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {canTransferStock && <button type="button" onClick={() => openTransferModal(part)} className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"><ArrowLeftRight className="h-3.5 w-3.5" /> ট্রান্সফার</button>}
-                  <button type="button" onClick={() => handleAddToOrderList(part)} disabled={inWishlist} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${inWishlist ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-slate-300 bg-slate-50 text-slate-700'}`}><BookmarkPlus className="h-3.5 w-3.5" /> {inWishlist ? 'লিস্টে আছে' : 'অর্ডার দিতে হবে'}</button>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {packMeta && <button type="button" onClick={() => setOrderUnitModeMap((p) => ({ ...p, [part.id]: isOrderPackMode ? 'base' : 'pack' }))} className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${isOrderPackMode ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-indigo-200 bg-indigo-50 text-indigo-800'}`}>{isOrderPackMode ? packMeta.packUnit : isWeight ? 'kg' : 'pcs'}</button>}
-                  <input type="number" min="0" step={!isOrderPackMode && isWeight ? '0.001' : '1'} placeholder={isOrderPackMode ? packMeta.packUnit : isWeight ? 'kg' : 'পিস'} value={orderQtyMap[part.id] ?? ''} onChange={(e) => setOrderQtyMap((p) => ({ ...p, [part.id]: e.target.value }))} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold" />
-                  {isOrderPackMode && effectiveOrderBase > 0 && <span className="text-[11px] font-bold text-indigo-800">= {formatQty(effectiveOrderBase)}</span>}
-                  <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold">₹{Math.round(part.displayCost * effectiveOrderBase)}</span>
-                  <button type="button" onClick={() => handlePlaceOrder(part)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white"><ShoppingBag className="h-3.5 w-3.5" /> অর্ডার দাও</button>
-                </div>
-              </div>
-            </div>
-          );
-        })}</div>
+            );
+          })}
+        </div>
       )}
 
       {transferPart && (
