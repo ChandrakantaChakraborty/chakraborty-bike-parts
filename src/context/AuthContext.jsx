@@ -116,7 +116,10 @@ export function AuthProvider({ children }) {
 
       if (roleClean === 'platform_admin') {
         const shopsList = await fetchAllShops();
-        const savedChoice = localStorage.getItem('ck_active_shop_id');
+        let savedChoice = null;
+        try {
+          savedChoice = localStorage.getItem('ck_active_shop_id');
+        } catch {}
         const match = shopsList.find((s) => s.id === savedChoice);
         targetShopId = match ? match.id : shopsList[0]?.id || data?.shop_id;
       }
@@ -195,7 +198,7 @@ export function AuthProvider({ children }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, nextSession) => {
+    } = supabase.auth.onAuthStateChange(async (_event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
 
@@ -217,23 +220,6 @@ export function AuthProvider({ children }) {
 
         setProfile(profileData);
         setShop(shopData);
-
-        if (event === 'SIGNED_IN' && profileData) {
-          await recordActivityLog({
-            userId: profileData.id,
-            userName: profileData.full_name,
-            userRole: profileData.role,
-            shopId: shopData?.id || profileData.shop_id || null,
-            actionType: 'LOGIN',
-            entityType: 'auth',
-            entityId: profileData.id,
-            description: `${profileData.full_name} (${profileData.role}) signed in to ${shopData?.name || 'Shop'}`,
-            metadata: {
-              platform: navigator.userAgent.slice(0, 140),
-              screen: `${window.innerWidth}x${window.innerHeight}`,
-            },
-          });
-        }
       } else {
         setProfile(null);
         setShop(null);
@@ -259,6 +245,32 @@ export function AuthProvider({ children }) {
       setAuthError(error.message);
       return { error };
     }
+
+    // আসল লগইন হলেই শুধু একবার LOGIN লগ সেভ হবে (রিফ্রেশ/ট্যাব বদলালে আর হবে না)
+    if (data?.user?.id) {
+      try {
+        const { profileData, shopData } = await fetchProfile(data.user.id);
+        if (profileData && profileData.is_active !== false) {
+          await recordActivityLog({
+            userId: profileData.id,
+            userName: profileData.full_name,
+            userRole: profileData.role,
+            shopId: shopData?.id || profileData.shop_id || null,
+            actionType: 'LOGIN',
+            entityType: 'auth',
+            entityId: profileData.id,
+            description: `${profileData.full_name} (${profileData.role}) signed in to ${shopData?.name || 'Shop'}`,
+            metadata: {
+              platform: navigator.userAgent.slice(0, 140),
+              screen: `${window.innerWidth}x${window.innerHeight}`,
+            },
+          });
+        }
+      } catch (logErr) {
+        console.warn('Login log skipped:', logErr?.message);
+      }
+    }
+
     return { data };
   };
 
