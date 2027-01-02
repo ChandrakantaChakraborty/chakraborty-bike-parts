@@ -8,7 +8,7 @@ import CatalogOrdersPanel from '../components/CatalogOrdersPanel';
 import {
   Camera, CheckCircle2, Contact, FileText, Image as ImageIcon, ImagePlus,
   Layers, MessageCircle, Minus, Package, Plus, Printer, Receipt, Scale, Search,
-  ShieldCheck, ShoppingCart, Star, Trash2, Warehouse, X,
+  ShieldCheck, ShoppingCart, Star, Trash2, X,
 } from 'lucide-react';
 import { logActivity } from '../services/auditService';
 import {
@@ -324,10 +324,10 @@ export default function PosBilling() {
     setError(''); setMessage('');
     const label = part.part_name || part.name || 'Item';
     const available = Number(part.current_stock ?? part.stock_qty ?? 0);
-    if (available <= 0) return setError(`"${label}"-এর দোকান স্টক নেই (0)${Number(part.godown_stock || 0) > 0 ? ` — গোডাউনে ${formatQty(part.godown_stock)} আছে!` : '।'}`);
+    if (available <= 0) return setError(`"${label}"-এর দোকানে স্টক নেই (0)।`);
     const unitPrice = getUnitPrice(part, customerType);
     setCart((prev) => {
-      if (getCartBaseQtyForPart(prev, part.id) + 1 > available) { setError(`"${label}"-এর সর্বোচ্চ স্টক ${formatQty(available)} আছে।`); return prev; }
+      if (getCartBaseQtyForPart(prev, part.id) + 1 > available) { setError(`"${label}"-এর সর্বোচ্চ দোকানের স্টক ${formatQty(available)} আছে।`); return prev; }
       const idx = prev.findIndex((x) => x.part.id === part.id && x.unitLabel === 'pcs');
       if (idx > -1) { const q = Math.max(1, Number(prev[idx].qty) || 1) + 1; const upd = [...prev]; upd[idx] = { ...upd[idx], qty: q, unitPrice, lineTotal: Number((unitPrice * q).toFixed(2)) }; return upd; }
       return [...prev, { part, qty: 1, unitPrice, lineTotal: unitPrice, unitLabel: 'pcs', isPack: false }];
@@ -344,7 +344,7 @@ export default function PosBilling() {
     const labelKey = `pack:${packMeta.packUnit}`;
     setCart((prev) => {
       const usedBase = getCartBaseQtyForPart(prev, part.id);
-      if (usedBase + packMeta.packSize > available) { setError(`"${label}"-এর ১ ${packMeta.packUnit} দেওয়ার মতো স্টক নেই! বাকি: ${formatQty(available - usedBase)} ${baseUnit}`); return prev; }
+      if (usedBase + packMeta.packSize > available) { setError(`"${label}"-এর ১ ${packMeta.packUnit} দেওয়ার মতো দোকানে স্টক নেই! বাকি: ${formatQty(available - usedBase)} ${baseUnit}`); return prev; }
       const idx = prev.findIndex((x) => x.part.id === part.id && x.unitLabel === labelKey);
       if (idx > -1) { const q = Math.max(1, Number(prev[idx].qty) || 1) + 1; const upd = [...prev]; upd[idx] = { ...upd[idx], qty: q, unitPrice: packMeta.packPrice, lineTotal: Number((packMeta.packPrice * q).toFixed(2)) }; return upd; }
       return [...prev, { part, qty: 1, unitPrice: packMeta.packPrice, lineTotal: packMeta.packPrice, unitLabel: labelKey, isPack: true, packUnit: packMeta.packUnit, packSize: packMeta.packSize, baseUnit }];
@@ -355,7 +355,7 @@ export default function PosBilling() {
     if (shopFeatures.enableWeightBilling && part.unit_type === 'weight') {
       setError(''); setMessage('');
       const available = Number(part.current_stock ?? part.stock_qty ?? 0);
-      if (available <= 0) return setError(`"${part.part_name || part.name}"-এর দোকান স্টক নেই (0 kg)${Number(part.godown_stock || 0) > 0 ? ` — গোডাউনে ${formatQty(part.godown_stock)} kg আছে!` : '।'}`);
+      if (available <= 0) return setError(`"${part.part_name || part.name}"-এর দোকানে স্টক নেই (0 kg)।`);
       return setWeightTargetPart(part);
     }
     addToCart(part);
@@ -794,7 +794,7 @@ export default function PosBilling() {
                       </button>
                     );
                   }
-                  const part = entry.items[0], rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0), godown = Number(part.godown_stock ?? 0);
+                  const part = entry.items[0], rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0);
                   const isWeightItem = shopFeatures.enableWeightBilling && part.unit_type === 'weight';
                   const packMeta = shopFeatures.enablePackBilling ? getPackMeta(part, rate) : null;
                   const variantTxt = getVariantLabel(part), brandTxt = getBrandLabel(part);
@@ -805,7 +805,7 @@ export default function PosBilling() {
                           <div className="flex items-start justify-between gap-1.5"><span className="text-base font-extrabold leading-snug text-slate-900 sm:text-lg">{part.part_name || part.name}</span>{isWeightItem && <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">kg</span>}</div>
                           {(variantTxt || brandTxt) && <p className="mt-0.5 text-[11px] font-semibold text-slate-600">{[brandTxt, variantTxt].filter(Boolean).join(' • ')}</p>}
                         </div>
-                        <div className="mt-2 flex items-center justify-between gap-1 border-t border-amber-200/60 pt-2"><span className="text-[11px] font-semibold text-slate-500">স্টক: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}{stock <= 0 && godown > 0 ? ` (গো: ${formatQty(godown)})` : ''}</span><span className="text-sm font-extrabold text-blue-700">₹{rate}{isWeightItem ? '/kg' : ''}</span></div>
+                        <div className="mt-2 flex items-center justify-between gap-1 border-t border-amber-200/60 pt-2"><span className="text-[11px] font-semibold text-slate-500">স্টক: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}</span><span className="text-sm font-extrabold text-blue-700">₹{rate}{isWeightItem ? '/kg' : ''}</span></div>
                       </button>
                       {packMeta && <button type="button" disabled={stock < packMeta.packSize} onClick={() => addPackToCart(part)} className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-900 disabled:opacity-40"><Package className="h-3 w-3 shrink-0" /><span className="truncate">+1 {packMeta.packUnit} ({formatQty(packMeta.packSize)}) ₹{packMeta.packPrice}</span></button>}
                     </div>
@@ -823,14 +823,14 @@ export default function PosBilling() {
                       <div key={entry.key} className="flex items-center justify-between gap-2 py-2.5">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5"><span className="text-sm font-bold text-slate-900">{entry.name}</span><span className="inline-flex items-center gap-0.5 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-900"><Layers className="h-2.5 w-2.5" />{entry.items.length}টি ভ্যারিয়েন্ট</span></div>
-                          <p className="text-xs text-slate-500">মোট স্টক: {formatQty(totalStk)} • দাম: {minR === maxR ? `₹${minR}` : `₹${minR} – ₹${maxR}`}</p>
+                          <p className="text-xs text-slate-500">দোকান স্টক: {formatQty(totalStk)} • দাম: {minR === maxR ? `₹${minR}` : `₹${minR} – ₹${maxR}`}</p>
                         </div>
                         <button type="button" onClick={() => setVariantGroupKey(entry.key)} className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700">ভ্যারিয়েন্ট বাছুন</button>
                       </div>
                     );
                   }
                   return entry.items.map((part) => {
-                    const rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0), godown = Number(part.godown_stock ?? 0);
+                    const rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0);
                     const isWeightItem = shopFeatures.enableWeightBilling && part.unit_type === 'weight';
                     const packMeta = shopFeatures.enablePackBilling ? getPackMeta(part, rate) : null;
                     const variantTxt = getVariantLabel(part), brandTxt = getBrandLabel(part);
@@ -845,7 +845,7 @@ export default function PosBilling() {
                             {isWeightItem && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">kg</span>}
                             {shopFeatures.enableRackLocation && part.rack_location && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">{part.rack_location}</span>}
                           </div>
-                          <p className="text-xs text-slate-500">Code: {part.part_number || part.sku || '-'} • দোকান: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}{godown > 0 ? ` • গোডাউন: ${formatQty(godown)}` : ''}</p>
+                          <p className="text-xs text-slate-500">Code: {part.part_number || part.sku || '-'} • স্টক: {formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}</p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="mr-1 text-sm font-bold text-slate-900">₹{rate}{isWeightItem ? '/kg' : ''}</span>
@@ -963,7 +963,7 @@ export default function PosBilling() {
             </div>
             <div className="flex-1 space-y-2 overflow-y-auto p-4">
               {activeVariantGroup.items.map((part) => {
-                const rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0), godown = Number(part.godown_stock ?? 0);
+                const rate = getUnitPrice(part, customerType), stock = Number(part.current_stock ?? part.stock_qty ?? 0);
                 const isWeightItem = shopFeatures.enableWeightBilling && part.unit_type === 'weight';
                 const packMeta = shopFeatures.enablePackBilling ? getPackMeta(part, rate) : null;
                 const variantTxt = getVariantLabel(part), brandTxt = getBrandLabel(part);
@@ -975,7 +975,7 @@ export default function PosBilling() {
                         {variantTxt && brandTxt && <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold">{brandTxt}</span>}
                         {isWeightItem && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">kg</span>}
                       </div>
-                      <p className="text-xs text-slate-500">দোকান: <strong>{formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}</strong>{godown > 0 ? <span className="ml-1.5 inline-flex items-center gap-0.5 text-teal-800"><Warehouse className="h-3 w-3" />গোডাউন: {formatQty(godown)}</span> : ''}</p>
+                      <p className="text-xs text-slate-500">দোকান স্টক: <strong>{formatQty(stock)} {isWeightItem ? 'kg' : 'pcs'}</strong></p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-sm font-extrabold text-blue-700">₹{rate}{isWeightItem ? '/kg' : ''}</span>
