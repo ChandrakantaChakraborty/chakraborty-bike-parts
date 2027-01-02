@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Edit3,
+  Eye,
   FileDown,
   Flame,
   Minus,
@@ -53,6 +54,7 @@ const EMPTY_FORM = {
   pack_size: '',
   pack_price: '',
   is_fast_select: false,
+  show_stock_in_catalog: false,
 };
 
 function formatQty(val) {
@@ -167,6 +169,7 @@ function buildPartsPayload(raw, existingPart = null, shopId = null, features = {
     pack_size: cleanPackSize,
     pack_price: cleanPackPrice,
     is_fast_select: Boolean(raw.is_fast_select),
+    show_stock_in_catalog: Boolean(raw.show_stock_in_catalog),
   };
 }
 
@@ -232,6 +235,37 @@ function getVerticalLabels(businessType) {
   }
 }
 
+function getPackPreviewText(targetForm, isWeight) {
+  const size = Number(targetForm?.pack_size || 0);
+  if (!Number.isFinite(size) || size <= 0) return '';
+  const unitLabel = isWeight ? 'kg' : 'পিস';
+  const packName = String(targetForm?.pack_unit || '').trim() || 'প্যাক';
+  const packPrice = Number(targetForm?.pack_price || 0);
+  const retail = Number(targetForm?.retail_price || 0);
+  const cost = Number(targetForm?.cost_price || 0);
+
+  const bits = [];
+  if (packPrice > 0) {
+    const perUnit = Number((packPrice / size).toFixed(2));
+    bits.push(`প্রতি ${unitLabel}: ₹${perUnit}`);
+    if (retail > 0) {
+      const normalTotal = Number((retail * size).toFixed(2));
+      const diff = Number((normalTotal - packPrice).toFixed(2));
+      if (diff > 0) {
+        bits.push(`সাধারণ দরে ₹${normalTotal} (প্যাক ছাড় ₹${diff})`);
+      }
+    }
+  } else if (retail > 0) {
+    bits.push(
+      `১ ${packName}-এর অটো বিক্রয় দাম: ₹${Number((retail * size).toFixed(2))}`
+    );
+  }
+  if (cost > 0) {
+    bits.push(`১ ${packName} কেনা: ₹${Number((cost * size).toFixed(2))}`);
+  }
+  return bits.join(' • ');
+}
+
 export default function Parts() {
   const auth = useAuth();
   const profile = auth?.profile;
@@ -282,9 +316,12 @@ export default function Parts() {
   const [parts, setParts] = useState([]);
   const [toOrderList, setToOrderList] = useState([]);
   const [toOrderQtyMap, setToOrderQtyMap] = useState({});
+  const [wishlistUnitModeMap, setWishlistUnitModeMap] = useState({});
   const [pendingOrders, setPendingOrders] = useState([]);
   const [orderQtyMap, setOrderQtyMap] = useState({});
+  const [orderUnitModeMap, setOrderUnitModeMap] = useState({});
   const [receiveQtyMap, setReceiveQtyMap] = useState({});
+  const [receiveUnitModeMap, setReceiveUnitModeMap] = useState({});
 
   const [showToOrderSection, setShowToOrderSection] = useState(false);
   const [showPendingSection, setShowPendingSection] = useState(false);
@@ -315,6 +352,13 @@ export default function Parts() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
+
+  // পেটি / প্যাকেট → স্টক ও কেনা দাম শর্টকাট ক্যালকুলেটর
+  const [packCalcTarget, setPackCalcTarget] = useState(null); // null | 'add' | 'edit'
+  const [packCalcPacks, setPackCalcPacks] = useState('1');
+  const [packCalcPerPack, setPackCalcPerPack] = useState('');
+  const [packCalcCost, setPackCalcCost] = useState('');
+  const [packCalcCostMode, setPackCalcCostMode] = useState('per_pack'); // 'per_pack' | 'total'
 
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcTarget, setCalcTarget] = useState('add');
@@ -533,6 +577,50 @@ export default function Parts() {
     if (!instance) setScanning(false);
   }
 
+  function openPackShortcut(target) {
+    const src = target === 'edit' ? editForm : form;
+    setPackCalcTarget(target);
+    setPackCalcPacks('1');
+    setPackCalcPerPack(src.pack_size ? String(src.pack_size) : '');
+    setPackCalcCost('');
+    setPackCalcCostMode('per_pack');
+  }
+
+  const pcPacksNum = Math.max(0, Number(packCalcPacks) || 0);
+  const pcPerPackNum = Math.max(0, Number(packCalcPerPack) || 0);
+  const pcCostInputNum = Math.max(0, Number(packCalcCost) || 0);
+  const pcTotalBaseQty = Number((pcPacksNum * pcPerPackNum).toFixed(3));
+  const pcTotalCostSpent =
+    packCalcCostMode === 'total'
+      ? pcCostInputNum
+      : Number((pcCostInputNum * pcPacksNum).toFixed(2));
+  const pcPerBaseCost =
+    pcTotalBaseQty > 0 && pcTotalCostSpent > 0
+      ? Number((pcTotalCostSpent / pcTotalBaseQty).toFixed(2))
+      : 0;
+
+  function applyPackShortcut() {
+    if (pcTotalBaseQty <= 0 && pcPerBaseCost <= 0) return;
+    const patch = {};
+    if (pcTotalBaseQty > 0) patch.stock_qty = String(pcTotalBaseQty);
+    if (pcPerBaseCost > 0) patch.cost_price = String(pcPerBaseCost);
+
+    if (packCalcTarget === 'edit') {
+      setEditForm((prev) => ({
+        ...prev,
+        ...patch,
+        pack_size: prev.pack_size || (pcPerPackNum > 0 ? String(pcPerPackNum) : ''),
+      }));
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        ...patch,
+        pack_size: prev.pack_size || (pcPerPackNum > 0 ? String(pcPerPackNum) : ''),
+      }));
+    }
+    setPackCalcTarget(null);
+  }
+
   const mrpNum = Math.max(0, Number(calcMrp) || 0);
   const buyPctNum = Math.min(100, Math.max(0, Number(calcBuyPct) || 0));
   const retailPctNum = Math.min(100, Math.max(0, Number(calcRetailPct) || 0));
@@ -670,6 +758,7 @@ export default function Parts() {
       pack_size: part.pack_size ? String(part.pack_size) : '',
       pack_price: part.pack_price ? String(part.pack_price) : '',
       is_fast_select: Boolean(part.is_fast_select),
+      show_stock_in_catalog: Boolean(part.show_stock_in_catalog),
     });
   }
 
@@ -859,11 +948,18 @@ export default function Parts() {
 
   async function handleMoveWishlistToOrder(item) {
     if (!shopId) return;
-    const qty = Number(toOrderQtyMap[item.orderId] || 0);
-    if (!Number.isFinite(qty) || qty <= 0) {
+    const rawQty = Number(toOrderQtyMap[item.orderId] || 0);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
       setError('কত পরিমাণ অর্ডার করবে তার সংখ্যা বসাও।');
       return;
     }
+    const packMeta = packMetaByPartId[item.partId];
+    const isPackMode =
+      wishlistUnitModeMap[item.orderId] === 'pack' && Boolean(packMeta);
+    const qty = isPackMode
+      ? Number((rawQty * packMeta.packSize).toFixed(3))
+      : rawQty;
+
     const { error: updErr } = await supabase
       .from('stock_orders')
       .update({
@@ -896,17 +992,24 @@ export default function Parts() {
       ...prev,
     ]);
     setReceiveQtyMap((prev) => ({ ...prev, [item.orderId]: String(qty) }));
-    setMessage(`${item.name} — ${qty} অর্ডার লিস্টে চলে গেছে।`);
+    setMessage(`${item.name} — ${formatQty(qty)} অর্ডার লিস্টে চলে গেছে।`);
     await logActivity('PLACE_ORDER', `Ordered ${qty} of ${item.name}`);
   }
 
   async function handlePlaceOrder(part) {
     if (!shopId) return;
-    const qty = Number(orderQtyMap[part.id] || 0);
-    if (!Number.isFinite(qty) || qty <= 0) {
+    const rawQty = Number(orderQtyMap[part.id] || 0);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
       setError('অর্ডারের সংখ্যা/পরিমাণ বসাও।');
       return;
     }
+    const packMeta = packMetaByPartId[part.id];
+    const isPackMode =
+      orderUnitModeMap[part.id] === 'pack' && Boolean(packMeta);
+    const qty = isPackMode
+      ? Number((rawQty * packMeta.packSize).toFixed(3))
+      : rawQty;
+
     const { data, error: orderErr } = await supabase
       .from('stock_orders')
       .insert([
@@ -943,17 +1046,24 @@ export default function Parts() {
     ]);
     setReceiveQtyMap((prev) => ({ ...prev, [data.id]: String(qty) }));
     setOrderQtyMap((prev) => ({ ...prev, [part.id]: '' }));
-    setMessage(`${partLabel} — ${qty} অর্ডার ডাটাবেসে সেভ হয়েছে।`);
+    setMessage(`${partLabel} — ${formatQty(qty)} অর্ডার ডাটাবেসে সেভ হয়েছে।`);
     await logActivity('PLACE_ORDER', `Ordered ${qty} of ${partLabel}`);
   }
 
   async function handleConfirmReceived(orderItem) {
     if (!shopId) return;
-    const arrivedNow = Number(receiveQtyMap[orderItem.orderId] ?? 0);
-    if (!Number.isFinite(arrivedNow) || arrivedNow <= 0) {
+    const rawArrived = Number(receiveQtyMap[orderItem.orderId] ?? 0);
+    if (!Number.isFinite(rawArrived) || rawArrived <= 0) {
       setError('কত পরিমাণ মাল এসেছে তা বসাও।');
       return;
     }
+    const packMeta = packMetaByPartId[orderItem.partId];
+    const isPackMode =
+      receiveUnitModeMap[orderItem.orderId] === 'pack' && Boolean(packMeta);
+    const arrivedNow = isPackMode
+      ? Number((rawArrived * packMeta.packSize).toFixed(3))
+      : rawArrived;
+
     const currentPart = parts.find((p) => p.id === orderItem.partId);
     if (!currentPart) return setError('আইটেমটি খুঁজে পাওয়া যায়নি।');
 
@@ -1016,7 +1126,7 @@ export default function Parts() {
         prev.filter((item) => item.orderId !== orderItem.orderId)
       );
       setMessage(
-        `${partLabel} — ${arrivedNow} স্টকে যোগ হয়েছে (মোট স্টক: ${nextStock})।`
+        `${partLabel} — ${formatQty(arrivedNow)} স্টকে যোগ হয়েছে (মোট স্টক: ${formatQty(nextStock)})।`
       );
     } else {
       setPendingOrders((prev) =>
@@ -1026,12 +1136,16 @@ export default function Parts() {
             : item
         )
       );
+      setReceiveUnitModeMap((prev) => ({
+        ...prev,
+        [orderItem.orderId]: 'base',
+      }));
       setReceiveQtyMap((prev) => ({
         ...prev,
         [orderItem.orderId]: String(remaining),
       }));
       setMessage(
-        `${partLabel} — ${arrivedNow} স্টকে যোগ হয়েছে। এখনো ${remaining} বাকি।`
+        `${partLabel} — ${formatQty(arrivedNow)} স্টকে যোগ হয়েছে। এখনো ${formatQty(remaining)} বাকি।`
       );
     }
     await logActivity(
@@ -1219,6 +1333,18 @@ export default function Parts() {
     return map;
   }, [normalizedParts]);
 
+  const packMetaByPartId = useMemo(() => {
+    const map = {};
+    normalizedParts.forEach((p) => {
+      const unit = String(p.pack_unit || '').trim();
+      const size = Number(p.pack_size || 0);
+      if (unit && Number.isFinite(size) && size > 0) {
+        map[p.id] = { packUnit: unit, packSize: size };
+      }
+    });
+    return map;
+  }, [normalizedParts]);
+
   const grandTotalRemainingCost = useMemo(
     () =>
       pendingOrders.reduce((sum, orderItem) => {
@@ -1339,6 +1465,9 @@ export default function Parts() {
     return enriched;
   }, [demandRequests, demandLogs, demandRange, demandSort]);
 
+  const addPackPreview = getPackPreviewText(form, isWeightForm);
+  const editPackPreview = getPackPreviewText(editForm, isWeightEdit);
+
   return (
     <div className="space-y-4">
       <datalist id="pack-unit-options">
@@ -1442,6 +1571,14 @@ export default function Parts() {
                 liveCostByPartId[item.partId] ?? item.unitCost ?? 0
               );
               const unitSuffix = item.unitType === 'weight' ? 'kg' : 'pcs';
+              const packMeta = packMetaByPartId[item.partId];
+              const isPackMode =
+                wishlistUnitModeMap[item.orderId] === 'pack' && Boolean(packMeta);
+              const enteredNum = Number(toOrderQtyMap[item.orderId] || 0);
+              const effectiveBaseQty = isPackMode
+                ? Number((enteredNum * packMeta.packSize).toFixed(3))
+                : enteredNum;
+
               return (
                 <div
                   key={item.orderId}
@@ -1458,14 +1595,43 @@ export default function Parts() {
                       >
                         লাইভ স্টক: {formatQty(liveStock)} {unitSuffix}
                       </strong>
+                      {isPackMode && effectiveBaseQty > 0
+                        ? ` • অর্ডার হবে: ${formatQty(effectiveBaseQty)} ${unitSuffix}`
+                        : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {packMeta && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWishlistUnitModeMap((prev) => ({
+                            ...prev,
+                            [item.orderId]: isPackMode ? 'base' : 'pack',
+                          }))
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                          isPackMode
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                        }`}
+                      >
+                        {isPackMode ? packMeta.packUnit : unitSuffix}
+                      </button>
+                    )}
                     <input
                       type="number"
                       min="0.001"
-                      step={item.unitType === 'weight' ? '0.001' : '1'}
-                      placeholder={item.unitType === 'weight' ? 'kg?' : 'কত পিস?'}
+                      step={
+                        !isPackMode && item.unitType === 'weight' ? '0.001' : '1'
+                      }
+                      placeholder={
+                        isPackMode
+                          ? `কত ${packMeta.packUnit}?`
+                          : item.unitType === 'weight'
+                            ? 'kg?'
+                            : 'কত পিস?'
+                      }
                       value={toOrderQtyMap[item.orderId] ?? ''}
                       onChange={(e) =>
                         setToOrderQtyMap((prev) => ({
@@ -1473,13 +1639,10 @@ export default function Parts() {
                           [item.orderId]: e.target.value,
                         }))
                       }
-                      className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
+                      className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
                     />
                     <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-bold text-indigo-800">
-                      মোট: ₹
-                      {Math.round(
-                        unitCost * Number(toOrderQtyMap[item.orderId] || 0)
-                      )}
+                      মোট: ₹{Math.round(unitCost * effectiveBaseQty)}
                     </span>
                     <button
                       type="button"
@@ -1533,16 +1696,24 @@ export default function Parts() {
               const remainingCost = Math.round(
                 unitCost * Number(orderItem.remainingQty || 0)
               );
-              const arrivingNowQty = Math.max(
+              const packMeta = packMetaByPartId[orderItem.partId];
+              const isPackMode =
+                receiveUnitModeMap[orderItem.orderId] === 'pack' &&
+                Boolean(packMeta);
+              const rawRec = Math.max(
                 0,
                 Number(receiveQtyMap[orderItem.orderId] ?? 0)
               );
+              const arrivingNowQty = isPackMode
+                ? Number((rawRec * packMeta.packSize).toFixed(3))
+                : rawRec;
               const arrivingNowCost = Math.round(unitCost * arrivingNowQty);
               const afterArrivalRemainingCost = Math.max(
                 0,
                 remainingCost - arrivingNowCost
               );
               const unitSuffix = orderItem.unitType === 'weight' ? 'kg' : 'pcs';
+
               return (
                 <div
                   key={orderItem.orderId}
@@ -1561,16 +1732,54 @@ export default function Parts() {
                       <span className="font-bold text-amber-800">
                         বাকি: {formatQty(orderItem.remainingQty)}
                       </span>{' '}
-                      • বাকি দাম: ₹{remainingCost} (এখন আসছে: {arrivingNowQty} = ₹
-                      {arrivingNowCost} | এরপর বাকি থাকবে: ₹
-                      {afterArrivalRemainingCost})
+                      • বাকি দাম: ₹{remainingCost} (এখন আসছে:{' '}
+                      {formatQty(arrivingNowQty)} {unitSuffix} = ₹{arrivingNowCost}{' '}
+                      | এরপর বাকি থাকবে: ₹{afterArrivalRemainingCost})
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {packMeta && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextMode = isPackMode ? 'base' : 'pack';
+                          setReceiveUnitModeMap((prev) => ({
+                            ...prev,
+                            [orderItem.orderId]: nextMode,
+                          }));
+                          setReceiveQtyMap((prev) => ({
+                            ...prev,
+                            [orderItem.orderId]:
+                              nextMode === 'pack'
+                                ? String(
+                                    Math.max(
+                                      1,
+                                      Math.round(
+                                        Number(orderItem.remainingQty || 0) /
+                                          packMeta.packSize
+                                      )
+                                    )
+                                  )
+                                : String(orderItem.remainingQty),
+                          }));
+                        }}
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                          isPackMode
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                        }`}
+                      >
+                        {isPackMode ? packMeta.packUnit : unitSuffix}
+                      </button>
+                    )}
                     <input
                       type="number"
                       min="0.001"
-                      step={orderItem.unitType === 'weight' ? '0.001' : '1'}
+                      step={
+                        !isPackMode && orderItem.unitType === 'weight'
+                          ? '0.001'
+                          : '1'
+                      }
                       value={
                         receiveQtyMap[orderItem.orderId] ?? orderItem.remainingQty
                       }
@@ -1749,16 +1958,27 @@ export default function Parts() {
             <PackagePlus className="h-4 w-4 text-blue-600" />
             <span>{labels.addHeading}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setCalcTarget('add');
-              setCalcOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
-          >
-            <Calculator className="h-4 w-4" /> MRP ক্যালকুলেটর
-          </button>
+          <div className="flex flex-wrap gap-1.5">
+            {shopFeatures.enablePackBilling && (
+              <button
+                type="button"
+                onClick={() => openPackShortcut('add')}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+              >
+                <Package className="h-3.5 w-3.5" /> পেটি → স্টক ও কেনা হিসাব
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setCalcTarget('add');
+                setCalcOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
+            >
+              <Calculator className="h-4 w-4" /> MRP ক্যালকুলেটর
+            </button>
+          </div>
         </div>
 
         {(shopFeatures.enableWeightBilling || shopFeatures.fastSelection) && (
@@ -2071,8 +2291,29 @@ export default function Parts() {
                 className="rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-sm"
               />
             </div>
+            {addPackPreview && (
+              <p className="rounded-lg bg-white/90 px-2.5 py-1.5 text-xs font-bold text-indigo-900">
+                💡 {addPackPreview}
+              </p>
+            )}
           </div>
         )}
+
+        <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">
+          <input
+            type="checkbox"
+            checked={Boolean(form.show_stock_in_catalog)}
+            onChange={(e) =>
+              setForm((prev) => ({
+                ...prev,
+                show_stock_in_catalog: e.target.checked,
+              }))
+            }
+            className="h-4 w-4 accent-blue-600"
+          />
+          <Eye className="h-3.5 w-3.5 text-slate-500" />
+          <span>কাস্টমার ক্যাটালগে এই আইটেমের সঠিক স্টক সংখ্যা দেখান</span>
+        </label>
 
         <button
           type="submit"
@@ -2178,6 +2419,15 @@ export default function Parts() {
             const stepDelta = isWeight ? 0.5 : 1;
             const hasPack =
               Boolean(part.pack_unit) && Number(part.pack_size || 0) > 0;
+            const packMeta = hasPack
+              ? { packUnit: part.pack_unit, packSize: Number(part.pack_size) }
+              : null;
+            const isOrderPackMode =
+              orderUnitModeMap[part.id] === 'pack' && Boolean(packMeta);
+            const enteredOrderNum = Number(orderQtyMap[part.id] || 0);
+            const effectiveOrderBase = isOrderPackMode
+              ? Number((enteredOrderNum * packMeta.packSize).toFixed(3))
+              : enteredOrderNum;
 
             return (
               <div
@@ -2208,6 +2458,11 @@ export default function Parts() {
                           {Number(part.pack_price || 0) > 0
                             ? ` • ₹${part.pack_price}`
                             : ''}
+                        </span>
+                      )}
+                      {part.show_stock_in_catalog && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                          <Eye className="h-2.5 w-2.5" /> Catalog Stock
                         </span>
                       )}
                       {isLow && (
@@ -2534,64 +2789,94 @@ export default function Parts() {
                     </div>
 
                     {shopFeatures.enablePackBilling && (
-                      <div className="grid grid-cols-1 gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 sm:grid-cols-3">
-                        <input
-                          type="text"
-                          list="pack-unit-options"
-                          placeholder="প্যাক (ট্রে/পেটি/বস্তা)"
-                          value={editForm.pack_unit}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, pack_unit: e.target.value })
-                          }
-                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step={isWeightEdit ? '0.001' : '1'}
-                          placeholder={
-                            isWeightEdit ? '১ প্যাকে kg' : '১ প্যাকে পিস'
-                          }
-                          value={editForm.pack_size}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, pack_size: e.target.value })
-                          }
-                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          placeholder="১ প্যাকের দাম ₹"
-                          value={editForm.pack_price}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, pack_price: e.target.value })
-                          }
-                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
-                        />
+                      <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            list="pack-unit-options"
+                            placeholder="প্যাক (ট্রে/পেটি/বস্তা)"
+                            value={editForm.pack_unit}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, pack_unit: e.target.value })
+                            }
+                            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step={isWeightEdit ? '0.001' : '1'}
+                            placeholder={
+                              isWeightEdit ? '১ প্যাকে kg' : '১ প্যাকে পিস'
+                            }
+                            value={editForm.pack_size}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, pack_size: e.target.value })
+                            }
+                            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="১ প্যাকের দাম ₹"
+                            value={editForm.pack_price}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, pack_price: e.target.value })
+                            }
+                            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-xs"
+                          />
+                        </div>
+                        {editPackPreview && (
+                          <p className="rounded bg-white px-2 py-1 text-[11px] font-bold text-indigo-900">
+                            💡 {editPackPreview}
+                          </p>
+                        )}
                       </div>
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      {shopFeatures.fastSelection ? (
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {shopFeatures.fastSelection && (
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(editForm.is_fast_select)}
+                              onChange={(e) =>
+                                setEditForm({
+                                  ...editForm,
+                                  is_fast_select: e.target.checked,
+                                })
+                              }
+                              className="h-3.5 w-3.5 accent-amber-500"
+                            />
+                            Fast Select
+                          </label>
+                        )}
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-800">
                           <input
                             type="checkbox"
-                            checked={Boolean(editForm.is_fast_select)}
+                            checked={Boolean(editForm.show_stock_in_catalog)}
                             onChange={(e) =>
                               setEditForm({
                                 ...editForm,
-                                is_fast_select: e.target.checked,
+                                show_stock_in_catalog: e.target.checked,
                               })
                             }
-                            className="h-3.5 w-3.5 accent-amber-500"
+                            className="h-3.5 w-3.5 accent-blue-600"
                           />
-                          Fast Select
+                          ক্যাটালগে স্টক দেখান
                         </label>
-                      ) : (
-                        <span />
-                      )}
+                      </div>
                       <div className="flex flex-wrap justify-end gap-2">
+                        {shopFeatures.enablePackBilling && (
+                          <button
+                            type="button"
+                            onClick={() => openPackShortcut('edit')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-bold text-indigo-800"
+                          >
+                            <Package className="h-3.5 w-3.5" /> পেটি হিসাব
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -2637,12 +2922,40 @@ export default function Parts() {
                     <BookmarkPlus className="h-3.5 w-3.5" />{' '}
                     {inWishlist ? 'অর্ডার লিস্টে আছে' : 'অর্ডার দিতে হবে'}
                   </button>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {packMeta && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderUnitModeMap((prev) => ({
+                            ...prev,
+                            [part.id]: isOrderPackMode ? 'base' : 'pack',
+                          }))
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                          isOrderPackMode
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                        }`}
+                      >
+                        {isOrderPackMode
+                          ? packMeta.packUnit
+                          : isWeight
+                            ? 'kg'
+                            : 'pcs'}
+                      </button>
+                    )}
                     <input
                       type="number"
                       min="0.001"
-                      step={isWeight ? '0.001' : '1'}
-                      placeholder={isWeight ? 'kg' : 'অর্ডার পিস'}
+                      step={!isOrderPackMode && isWeight ? '0.001' : '1'}
+                      placeholder={
+                        isOrderPackMode
+                          ? `কত ${packMeta.packUnit}?`
+                          : isWeight
+                            ? 'kg'
+                            : 'অর্ডার পিস'
+                      }
                       value={orderQtyMap[part.id] ?? ''}
                       onChange={(e) =>
                         setOrderQtyMap((prev) => ({
@@ -2652,11 +2965,14 @@ export default function Parts() {
                       }
                       className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs font-bold"
                     />
+                    {isOrderPackMode && effectiveOrderBase > 0 && (
+                      <span className="text-[11px] font-bold text-indigo-800">
+                        = {formatQty(effectiveOrderBase)}{' '}
+                        {isWeight ? 'kg' : 'pcs'}
+                      </span>
+                    )}
                     <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">
-                      খরচ: ₹
-                      {Math.round(
-                        part.displayCost * Number(orderQtyMap[part.id] || 0)
-                      )}
+                      খরচ: ₹{Math.round(part.displayCost * effectiveOrderBase)}
                     </span>
                     <button
                       type="button"
@@ -2687,6 +3003,140 @@ export default function Parts() {
           onConfirm={handleConfirmDeletePart}
           onClose={() => setPartToDelete(null)}
         />
+      )}
+
+      {packCalcTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Package className="h-5 w-5 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  পেটি / প্যাক → স্টক ও কেনা দাম হিসাব
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPackCalcTarget(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    কত পেটি / বস্তা?
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    autoFocus
+                    value={packCalcPacks}
+                    onChange={(e) => setPackCalcPacks(e.target.value)}
+                    placeholder="যেমন: 5"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    ১ পেটিতে কত পিস/kg?
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    value={packCalcPerPack}
+                    onChange={(e) => setPackCalcPerPack(e.target.value)}
+                    placeholder="যেমন: 24"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700">
+                    কেনা দাম (₹)
+                  </label>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPackCalcCostMode('per_pack')}
+                      className={`rounded-md px-2 py-0.5 ${
+                        packCalcCostMode === 'per_pack'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      ১ পেটির দাম
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPackCalcCostMode('total')}
+                      className={`rounded-md px-2 py-0.5 ${
+                        packCalcCostMode === 'total'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      সবগুলোর মোট
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={packCalcCost}
+                  onChange={(e) => setPackCalcCost(e.target.value)}
+                  placeholder={
+                    packCalcCostMode === 'per_pack'
+                      ? 'যেমন: 480 (১ পেটি)'
+                      : 'যেমন: 2400 (মোট বিল)'
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base font-bold"
+                />
+              </div>
+
+              <div className="space-y-1 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-700">মোট স্টক হবে:</span>
+                  <strong className="text-sm text-indigo-950">
+                    {formatQty(pcTotalBaseQty)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-700">প্রতি পিস/kg কেনা পড়বে:</span>
+                  <strong className="text-sm text-emerald-700">
+                    ₹{pcPerBaseCost}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPackCalcTarget(null)}
+                  className="flex-1 rounded-xl border border-slate-300 py-2 text-xs font-bold text-slate-700"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={pcTotalBaseQty <= 0 && pcPerBaseCost <= 0}
+                  onClick={applyPackShortcut}
+                  className="flex-1 rounded-xl bg-indigo-600 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  ফর্মে বসান
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {calcOpen && (
